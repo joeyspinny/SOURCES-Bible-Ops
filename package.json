@@ -1,0 +1,25 @@
+{
+  "name": "sources-bible-ops",
+  "version": "1.0.0",
+  "description": "Production analytics, 66-book & spatial click/time heatmap, annotated screenshot + voice feedback, and autonomous Gemini AI triage listener for SOURCES Bible.",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "test": "node test_ops.mjs"
+  },
+  "keywords": [
+    "sources-bible",
+    "analytics",
+    "heatmap",
+    "feedback",
+    "gemini",
+    "triage",
+    "sqlite"
+  ],
+  "license": "MIT"
+}

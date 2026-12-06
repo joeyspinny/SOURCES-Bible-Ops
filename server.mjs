@@ -1,0 +1,469 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createDatabase } from './db.mjs';
+import { executeOwnerApproval, triageFeedback } from './triageListener.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function loadDotEnvIfPresent() {
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadDotEnvIfPresent();
+
+const MIME_BY_EXT = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.webm': 'audio/webm',
+  '.mp4': 'audio/mp4',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+};
+
+function parseDataUrl(dataUrl, fallbackMime) {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\r\n]+)$/);
+  if (match) {
+    return {
+      mimeType: match[1].trim().toLowerCase(),
+      buffer: Buffer.from(match[2].replace(/\s+/g, ''), 'base64'),
+    };
+  }
+  // Also tolerate raw base64 string when fallbackMime is given
+  if (fallbackMime && /^[A-Za-z0-9+/=\r\n]{16,}$/.test(dataUrl.trim())) {
+    return {
+      mimeType: fallbackMime.split(';')[0].trim().toLowerCase(),
+      buffer: Buffer.from(dataUrl.trim(), 'base64'),
+    };
+  }
+  return null;
+}
+
+function extForMime(mimeType, fallbackExt) {
+  const m = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (m === 'image/png') return '.png';
+  if (m === 'image/jpeg' || m === 'image/jpg') return '.jpg';
+  if (m === 'image/webp') return '.webp';
+  if (m === 'audio/webm' || m === 'video/webm') return '.webm';
+  if (m === 'audio/mp4' || m === 'audio/x-m4a' || m === 'video/mp4') return '.mp4';
+  if (m === 'audio/ogg') return '.ogg';
+  if (m === 'audio/wav' || m === 'audio/x-wav') return '.wav';
+  return fallbackExt;
+}
+
+function readRequestBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        const err = new Error(`Payload exceeds ${maxBytes} bytes limit`);
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!aborted) resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', (err) => {
+      if (!aborted) reject(err);
+    });
+  });
+}
+
+function getCorsHeaders(req) {
+  const configured = (process.env.ALLOWED_ORIGINS || '*').trim();
+  const reqOrigin = req.headers.origin;
+  let allowOrigin = '*';
+  if (configured && configured !== '*') {
+    const list = configured.split(',').map((s) => s.trim()).filter(Boolean);
+    if (reqOrigin && list.includes(reqOrigin)) {
+      allowOrigin = reqOrigin;
+    } else if (list.length > 0) {
+      allowOrigin = list[0];
+    }
+  }
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
+
+function sendJson(req, res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    ...getCorsHeaders(req),
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function isAuthorizedAdmin(req, urlObj) {
+  const secret = process.env.ADMIN_SECRET;
+  if (!secret) return true;
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token === secret) return true;
+  }
+  const queryToken = urlObj.searchParams.get('token');
+  if (queryToken && queryToken === secret) return true;
+  return false;
+}
+
+export function createAppServer({
+  dataDir = process.env.DATA_DIR || path.join(__dirname, 'data'),
+  publicDir = path.join(__dirname, 'public'),
+} = {}) {
+  const dbStore = createDatabase(dataDir);
+  const startedAt = Date.now();
+  const pendingTriages = new Set();
+
+  const server = http.createServer(async (req, res) => {
+    const cors = getCorsHeaders(req);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, cors);
+      res.end();
+      return;
+    }
+
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = urlObj.pathname;
+
+    try {
+      // GET /health
+      if (req.method === 'GET' && pathname === '/health') {
+        const stats = dbStore.getHealthStats();
+        sendJson(req, res, 200, {
+          status: 'ok',
+          ...stats,
+          geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+          githubConfigured: Boolean(process.env.GITHUB_TOKEN),
+          uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+        });
+        return;
+      }
+
+      // GET / or /dashboard
+      if (req.method === 'GET' && (pathname === '/' || pathname === '/dashboard')) {
+        const dashPath = path.join(publicDir, 'dashboard.html');
+        if (!fs.existsSync(dashPath)) {
+          sendJson(req, res, 404, { error: 'dashboard.html not found' });
+          return;
+        }
+        const html = fs.readFileSync(dashPath);
+        res.writeHead(200, {
+          ...cors,
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(html);
+        return;
+      }
+
+      // GET /uploads/:file (with HTTP Range support for audio playback)
+      if (req.method === 'GET' && pathname.startsWith('/uploads/')) {
+        const rawName = decodeURIComponent(pathname.slice('/uploads/'.length));
+        const safeName = path.basename(rawName);
+        if (!safeName || safeName !== rawName || safeName.includes('..')) {
+          sendJson(req, res, 400, { error: 'Invalid filename' });
+          return;
+        }
+        const filePath = path.join(dbStore.uploadsDir, safeName);
+        if (!fs.existsSync(filePath)) {
+          sendJson(req, res, 404, { error: 'File not found' });
+          return;
+        }
+        const stat = fs.statSync(filePath);
+        const ext = path.extname(safeName).toLowerCase();
+        const contentType = MIME_BY_EXT[ext] || 'application/octet-stream';
+        const rangeHeader = req.headers.range;
+
+        if (rangeHeader) {
+          const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+          if (match) {
+            const start = Number.parseInt(match[1], 10);
+            const end = match[2] ? Math.min(stat.size - 1, Number.parseInt(match[2], 10)) : stat.size - 1;
+            if (start <= end && start < stat.size) {
+              res.writeHead(206, {
+                ...cors,
+                'Content-Type': contentType,
+                'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+                'Accept-Ranges': 'bytes',
+                'Content-Length': end - start + 1,
+                'Cache-Control': 'public, max-age=3600',
+              });
+              fs.createReadStream(filePath, { start, end }).pipe(res);
+              return;
+            }
+          }
+        }
+
+        res.writeHead(200, {
+          ...cors,
+          'Content-Type': contentType,
+          'Content-Length': stat.size,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'public, max-age=3600',
+        });
+        fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      // POST /api/telemetry
+      if (req.method === 'POST' && pathname === '/api/telemetry') {
+        const rawBody = await readRequestBody(req, 2 * 1024 * 1024);
+        let payload;
+        try {
+          payload = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          sendJson(req, res, 400, { error: 'Invalid JSON payload' });
+          return;
+        }
+        const accepted = dbStore.ingestTelemetryBatch(
+          payload,
+          String(req.headers['user-agent'] || '')
+        );
+        sendJson(req, res, 200, { ok: true, accepted });
+        return;
+      }
+
+      // POST /api/feedback (15 MB limit)
+      if (req.method === 'POST' && pathname === '/api/feedback') {
+        const rawBody = await readRequestBody(req, 15 * 1024 * 1024);
+        let payload;
+        try {
+          payload = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          sendJson(req, res, 400, { error: 'Invalid JSON payload' });
+          return;
+        }
+
+        const id = `fb_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        let screenshotFile = null;
+        let audioFile = null;
+        let audioMimeType = payload.audioMimeType || null;
+
+        if (payload.screenshotDataUrl) {
+          const parsedImg = parseDataUrl(payload.screenshotDataUrl, 'image/png');
+          if (parsedImg && parsedImg.buffer.length > 0) {
+            const ext = extForMime(parsedImg.mimeType, '.png');
+            screenshotFile = `${id}${ext}`;
+            fs.writeFileSync(path.join(dbStore.uploadsDir, screenshotFile), parsedImg.buffer);
+          }
+        }
+
+        if (payload.audioDataUrl) {
+          const parsedAudio = parseDataUrl(
+            payload.audioDataUrl,
+            audioMimeType || 'audio/webm'
+          );
+          if (parsedAudio && parsedAudio.buffer.length > 0) {
+            audioMimeType = audioMimeType || parsedAudio.mimeType;
+            const ext = extForMime(parsedAudio.mimeType, '.webm');
+            audioFile = `${id}${ext}`;
+            fs.writeFileSync(path.join(dbStore.uploadsDir, audioFile), parsedAudio.buffer);
+          }
+        }
+
+        const context =
+          payload.context && typeof payload.context === 'object' ? payload.context : {};
+
+        const initialRow = dbStore.insertFeedback({
+          id,
+          app: payload.app || 'mobile',
+          anonUserId: payload.anonUserId || 'anon_unknown',
+          sessionId: payload.sessionId || '',
+          text: payload.text || '',
+          transcript: payload.transcript || '',
+          category: payload.category || 'UI',
+          screenshotFile,
+          audioFile,
+          audioMimeType,
+          context,
+        });
+
+        const triageInput = {
+          ...initialRow,
+          screenshotFile,
+          audioFile,
+          audioMimeType,
+        };
+
+        // Run autonomous triage asynchronously; await up to 8s so clients get immediate verdict
+        // while slower multimodal calls finish cleanly in the background.
+        const triagePromise = triageFeedback(triageInput, dbStore)
+          .catch((err) => {
+            console.error(`[feedback] triage error for ${id}:`, err);
+            return dbStore.getFeedbackById(id);
+          })
+          .finally(() => {
+            pendingTriages.delete(triagePromise);
+          });
+        pendingTriages.add(triagePromise);
+
+        const raceResult = await Promise.race([
+          triagePromise.then((item) => ({ finished: true, item })),
+          new Promise((resolve) => setTimeout(() => resolve({ finished: false }), 8000)),
+        ]);
+
+        const finalItem = raceResult.finished ? raceResult.item : dbStore.getFeedbackById(id);
+        sendJson(req, res, 201, {
+          ok: true,
+          triaged: raceResult.finished,
+          item: finalItem,
+        });
+        return;
+      }
+
+      // Admin-protected routes (open when ADMIN_SECRET is unset)
+      if (
+        pathname === '/api/dashboard/stats' ||
+        pathname === '/api/feedback' ||
+        pathname.startsWith('/api/feedback/')
+      ) {
+        if (!isAuthorizedAdmin(req, urlObj)) {
+          sendJson(req, res, 401, { error: 'Unauthorized: valid ADMIN_SECRET required' });
+          return;
+        }
+      }
+
+      // GET /api/dashboard/stats
+      if (req.method === 'GET' && pathname === '/api/dashboard/stats') {
+        const app = urlObj.searchParams.get('app') || 'all';
+        const range = urlObj.searchParams.get('range') || 'all';
+        const stats = dbStore.getDashboardStats({ app, range });
+        sendJson(req, res, 200, stats);
+        return;
+      }
+
+      // GET /api/feedback
+      if (req.method === 'GET' && pathname === '/api/feedback') {
+        const status = urlObj.searchParams.get('status') || 'all';
+        const limit = urlObj.searchParams.get('limit') || '100';
+        const items = dbStore.listFeedback({ status, limit });
+        sendJson(req, res, 200, { items });
+        return;
+      }
+
+      // POST /api/feedback/:id/decide
+      const decideMatch = pathname.match(/^\/api\/feedback\/([^/]+)\/decide$/);
+      if (req.method === 'POST' && decideMatch) {
+        const id = decodeURIComponent(decideMatch[1]);
+        const existing = dbStore.getFeedbackById(id);
+        if (!existing) {
+          sendJson(req, res, 404, { error: 'Feedback item not found' });
+          return;
+        }
+        const rawBody = await readRequestBody(req, 256 * 1024);
+        let body;
+        try {
+          body = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          sendJson(req, res, 400, { error: 'Invalid JSON payload' });
+          return;
+        }
+
+        const action = String(body.action || '').toLowerCase();
+        const ownerNote = body.note ? String(body.note).slice(0, 1000) : null;
+
+        if (action === 'approve') {
+          const result = await executeOwnerApproval(existing, dbStore, ownerNote);
+          sendJson(req, res, 200, { ok: true, ...result });
+          return;
+        }
+
+        if (action === 'dismiss') {
+          const updated = dbStore.decideFeedback(id, {
+            status: 'dismissed',
+            ownerNote,
+          });
+          sendJson(req, res, 200, { ok: true, item: updated });
+          return;
+        }
+
+        sendJson(req, res, 400, { error: "Invalid action; expected 'approve' or 'dismiss'" });
+        return;
+      }
+
+      sendJson(req, res, 404, { error: 'Not found' });
+    } catch (err) {
+      const code = err?.statusCode || 500;
+      if (code >= 500) console.error('[server] request error:', err);
+      sendJson(req, res, code, { error: err?.message || 'Internal server error' });
+    }
+  });
+
+  return {
+    server,
+    dbStore,
+    async waitForPendingTriages() {
+      if (pendingTriages.size > 0) {
+        await Promise.allSettled(Array.from(pendingTriages));
+      }
+    },
+    close() {
+      return new Promise((resolve) => {
+        server.close(() => {
+          try {
+            dbStore.db.close();
+          } catch {}
+          resolve();
+        });
+      });
+    },
+  };
+}
+
+const isMain =
+  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMain) {
+  const port = Number.parseInt(process.env.PORT || '8787', 10);
+  const host = process.env.HOST || '0.0.0.0';
+  const app = createAppServer();
+  app.server.listen(port, host, () => {
+    console.log(
+      `SOURCES Bible Ops Server listening on http://${host}:${port} (dataDir=${process.env.DATA_DIR || path.join(__dirname, 'data')})`
+    );
+  });
+}

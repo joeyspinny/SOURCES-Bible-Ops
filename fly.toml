@@ -1,0 +1,33 @@
+app = "sources-bible-ops"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8787"
+  HOST = "0.0.0.0"
+  DATA_DIR = "/app/data"
+  ALLOWED_ORIGINS = "*"
+  GITHUB_REPO_MOBILE = "joeyspinny/SOURCES-Bible-Mobile"
+  GITHUB_REPO_WEB = "joeyspinny/SOURCES-Bible-Web"
+
+[[mounts]]
+  source = "sources_bible_ops_data"
+  destination = "/app/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"

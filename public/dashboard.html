@@ -1,0 +1,1430 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SOURCES Bible — Ops & Triage Command</title>
+  <style>
+    :root {
+      --bg: #07090d;
+      --bg-elev: #0d1118;
+      --bg-card: #111620;
+      --bg-card-2: #161d2a;
+      --border: rgba(216, 180, 106, 0.16);
+      --border-strong: rgba(216, 180, 106, 0.36);
+      --text: #eef1f6;
+      --text-muted: #93a0b4;
+      --text-dim: #657184;
+      --gold: #d8b46a;
+      --gold-bright: #f5d88e;
+      --cyan: #5ec8e5;
+      --emerald: #4fd1a5;
+      --amber: #f2a65a;
+      --crimson: #eb6f75;
+      --radius: 14px;
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background:
+        radial-gradient(1200px 600px at 15% -10%, rgba(216, 180, 106, 0.08), transparent 60%),
+        radial-gradient(900px 500px at 90% 0%, rgba(94, 200, 229, 0.06), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.45;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(7, 9, 13, 0.86);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(216, 180, 106, 0.28), rgba(94, 200, 229, 0.14));
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      color: var(--gold-bright);
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      font-size: 13px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--gold-bright);
+      font-weight: 700;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .dot-live {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+      display: inline-block;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .pill-group {
+      display: inline-flex;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 2px;
+    }
+    .pill-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .pill-btn:hover { color: var(--text); }
+    .pill-btn.active {
+      background: rgba(216, 180, 106, 0.18);
+      color: var(--gold-bright);
+      box-shadow: inset 0 0 0 1px rgba(216, 180, 106, 0.35);
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { border-color: var(--border-strong); background: var(--bg-card-2); }
+    .btn-gold {
+      background: linear-gradient(135deg, #d8b46a, #b68c3e);
+      color: #0b0d12;
+      border-color: transparent;
+    }
+    .btn-gold:hover { filter: brightness(1.07); }
+    .btn-danger {
+      border-color: rgba(235, 111, 117, 0.35);
+      color: var(--crimson);
+    }
+    .btn-danger:hover { background: rgba(235, 111, 117, 0.12); }
+
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 1080px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    .kpi-card {
+      background: linear-gradient(180deg, var(--bg-card), var(--bg-elev));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .kpi-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .kpi-val {
+      font-size: 26px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .kpi-val.gold { color: var(--gold-bright); }
+    .kpi-val.amber { color: var(--amber); }
+    .kpi-val.emerald { color: var(--emerald); }
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .split-bar {
+      height: 5px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+      margin-top: 2px;
+    }
+    .split-mobile { background: var(--gold); height: 100%; }
+    .split-web { background: var(--cyan); height: 100%; }
+
+    /* Cards & Layout */
+    .card {
+      background: linear-gradient(180deg, var(--bg-card), var(--bg-elev));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+    }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .card-title {
+      margin: 0;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--gold-bright);
+      font-weight: 700;
+    }
+    .card-desc {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+    }
+    .grid-even {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 1020px) {
+      .grid-2, .grid-even { grid-template-columns: 1fr; }
+    }
+
+    /* 66-Book Heatmap */
+    .testament-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin: 10px 0 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .books-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+      gap: 6px;
+    }
+    @media (max-width: 520px) {
+      .books-grid { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
+    }
+    .book-tile {
+      border-radius: 9px;
+      padding: 7px 6px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.12s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-height: 52px;
+      justify-content: space-between;
+    }
+    .book-tile:hover, .book-tile.selected {
+      transform: translateY(-2px);
+      border-color: var(--gold-bright);
+    }
+    .book-short {
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .book-metric {
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.9;
+    }
+    .book-inspect {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th {
+      text-align: left;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-dim);
+      padding: 8px 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 8px 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      font-variant-numeric: tabular-nums;
+    }
+    tr:last-child td { border-bottom: 0; }
+    .bar-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--gold), var(--cyan));
+    }
+
+    /* Spatial Heatmap */
+    .spatial-layout {
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 720px) {
+      .spatial-layout { grid-template-columns: 1fr; }
+    }
+    .phone-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    canvas#spatialCanvas {
+      width: 246px;
+      height: 510px;
+      border-radius: 28px;
+      border: 2px solid rgba(216, 180, 106, 0.34);
+      background: #06080c;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), inset 0 0 24px rgba(94, 200, 229, 0.05);
+    }
+    .screen-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .hotspot-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .hotspot-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    /* Feedback Inbox */
+    .fb-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .fb-card {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: grid;
+      grid-template-columns: 168px 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 700px) {
+      .fb-card { grid-template-columns: 1fr; }
+    }
+    .fb-thumb-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .fb-thumb {
+      width: 100%;
+      aspect-ratio: 9 / 16;
+      max-height: 240px;
+      object-fit: cover;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: #06080c;
+      cursor: zoom-in;
+    }
+    .fb-no-thumb {
+      width: 100%;
+      min-height: 120px;
+      border-radius: 10px;
+      border: 1px dashed var(--border);
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      color: var(--text-dim);
+      padding: 12px;
+      text-align: center;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .badge {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+    }
+    .badge-nobrainer { background: rgba(79, 209, 165, 0.14); color: var(--emerald); border-color: rgba(79, 209, 165, 0.35); }
+    .badge-decision { background: rgba(242, 166, 90, 0.15); color: var(--amber); border-color: rgba(242, 166, 90, 0.4); }
+    .badge-approved { background: rgba(94, 200, 229, 0.14); color: var(--cyan); border-color: rgba(94, 200, 229, 0.35); }
+    .badge-dismissed { background: rgba(147, 160, 180, 0.12); color: var(--text-muted); border-color: rgba(147, 160, 180, 0.25); }
+    .badge-meta { background: rgba(255, 255, 255, 0.05); color: var(--text-muted); border-color: rgba(255, 255, 255, 0.1); }
+    .fb-title {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .fb-meta-line {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+    .fb-box {
+      background: rgba(0, 0, 0, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 9px;
+      padding: 9px 11px;
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+    .fb-box strong { color: var(--gold-bright); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+    .file-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 6px 0;
+    }
+    .file-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      background: rgba(94, 200, 229, 0.09);
+      color: var(--cyan);
+      border: 1px solid rgba(94, 200, 229, 0.22);
+    }
+    audio.fb-audio {
+      width: 100%;
+      height: 34px;
+      margin: 6px 0 8px;
+      border-radius: 8px;
+    }
+    .fb-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 10px;
+    }
+    .fb-actions a.issue-link {
+      color: var(--cyan);
+      font-size: 12px;
+      text-decoration: none;
+      border: 1px solid rgba(94, 200, 229, 0.3);
+      padding: 5px 10px;
+      border-radius: 8px;
+    }
+    .empty-state {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(3, 5, 9, 0.86);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 18px;
+      max-width: 92vw;
+      max-height: 92vh;
+      overflow: auto;
+      box-shadow: 0 25px 70px rgba(0, 0, 0, 0.8);
+    }
+    .modal-img {
+      max-width: 100%;
+      max-height: 78vh;
+      border-radius: 10px;
+      display: block;
+    }
+    input.token-input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: #07090d;
+      color: var(--text);
+      font-size: 13px;
+      margin: 10px 0 12px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">SB</div>
+        <div>
+          <h1>SOURCES BIBLE // OPS COMMAND</h1>
+          <div class="brand-sub">
+            <span><span class="dot-live"></span> Live SQLite Telemetry</span>
+            <span id="statusCaps">Checking capabilities…</span>
+            <span id="lastUpdated"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="pill-group" id="appFilterGroup" aria-label="App filter">
+          <button class="pill-btn active" data-app="all">All Apps</button>
+          <button class="pill-btn" data-app="mobile">Mobile</button>
+          <button class="pill-btn" data-app="web">Web</button>
+        </div>
+
+        <div class="pill-group" id="rangeFilterGroup" aria-label="Time range">
+          <button class="pill-btn active" data-range="all">All Time</button>
+          <button class="pill-btn" data-range="7d">7D</button>
+          <button class="pill-btn" data-range="24h">24H</button>
+        </div>
+
+        <button class="btn" id="autoRefreshBtn" title="Toggle 15s auto-refresh">Auto: ON</button>
+        <button class="btn btn-gold" id="refreshBtn">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- KPI Strip -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Unique Readers</div>
+        <div class="kpi-val gold" id="kpiUsers">0</div>
+        <div class="kpi-sub" id="kpiUsersSub">24h: 0 · 7d: 0</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Sessions</div>
+        <div class="kpi-val" id="kpiSessions">0</div>
+        <div class="kpi-sub" id="kpiSessionsSub">Avg session: 0s</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Total Time Read</div>
+        <div class="kpi-val" id="kpiTimeRead">0m</div>
+        <div class="kpi-sub" id="kpiAppSplitLabel">Mobile 0 · Web 0</div>
+        <div class="split-bar">
+          <div class="split-mobile" id="splitMobileBar" style="width:50%"></div>
+          <div class="split-web" id="splitWebBar" style="width:50%"></div>
+        </div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Needs My Decision</div>
+        <div class="kpi-val amber" id="kpiPending">0</div>
+        <div class="kpi-sub" id="kpiPendingSub">Owner queue</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Auto-Acted Fixes</div>
+        <div class="kpi-val emerald" id="kpiAutoActed">0</div>
+        <div class="kpi-sub" id="kpiAutoSub">Approved: 0 · Dismissed: 0</div>
+      </div>
+    </section>
+
+    <!-- 66-Book Bible Scroll Heatmap + Top Ranked Books -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">66-Book Bible Scroll Heatmap</h2>
+          <p class="card-desc">Tap any scroll to inspect clicks, opens, dwell time, and unique readers across Old &amp; New Testaments.</p>
+        </div>
+        <div class="pill-group" id="bookMetricGroup">
+          <button class="pill-btn active" data-metric="clicks">By Clicks</button>
+          <button class="pill-btn" data-metric="timeSpentMs">By Time Spent</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div>
+          <div class="testament-label">
+            <span>Old Testament (39 Scrolls)</span>
+            <span id="otSummary"></span>
+          </div>
+          <div class="books-grid" id="otBooksGrid"></div>
+
+          <div class="testament-label" style="margin-top: 14px;">
+            <span>New Testament (27 Scrolls)</span>
+            <span id="ntSummary"></span>
+          </div>
+          <div class="books-grid" id="ntBooksGrid"></div>
+
+          <div class="book-inspect" id="bookInspectBar">
+            <span>Select a book above to inspect full telemetry.</span>
+          </div>
+        </div>
+
+        <div>
+          <h3 class="card-title" style="font-size: 12px; margin-bottom: 8px;">Top 10 Ranked Scrolls</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Book</th>
+                  <th>Clicks</th>
+                  <th>Opens</th>
+                  <th>Time Spent</th>
+                  <th>Readers</th>
+                </tr>
+              </thead>
+              <tbody id="topBooksTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Spatial Click Heatmap & App Areas Usage -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">App Area Usage &amp; Spatial Click Heatmap</h2>
+          <p class="card-desc">Select an app screen to inspect tap-density hotspots on a mobile frame alongside feature dwell times.</p>
+        </div>
+      </div>
+
+      <div class="screen-tabs" id="screenTabs"></div>
+
+      <div class="spatial-layout">
+        <div class="phone-stage">
+          <canvas id="spatialCanvas" width="246" height="510"></canvas>
+          <div style="font-size: 11px; color: var(--text-muted);" id="spatialMeta">0 recorded taps</div>
+        </div>
+
+        <div>
+          <h3 class="card-title" style="font-size: 12px; margin-bottom: 8px;">App Areas Breakdown (Clicks &amp; Dwell Time)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>App Area / Screen</th>
+                  <th>Clicks</th>
+                  <th>Views</th>
+                  <th>Time Spent</th>
+                  <th>Users</th>
+                </tr>
+              </thead>
+              <tbody id="areasTable"></tbody>
+            </table>
+          </div>
+
+          <h3 class="card-title" style="font-size: 12px; margin: 16px 0 8px;">Top Click Hotspots on Selected Screen</h3>
+          <div class="hotspot-list" id="hotspotList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Supporting Codices & Guided Journey Funnel -->
+    <section class="grid-even">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Top Supporting Codices &amp; Lexicons</h2>
+            <p class="card-desc">Most explored manuscript witnesses, critical editions, and lexicons.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Codex / Resource</th>
+                <th>Opens</th>
+                <th>Clicks</th>
+                <th>Time Spent</th>
+                <th>Users</th>
+              </tr>
+            </thead>
+            <tbody id="codicesTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Guided Journey 10-Step Funnel</h2>
+            <p class="card-desc">Reader progression and dwell time across the 10-step origins walkthrough.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>Title</th>
+                <th>Views</th>
+                <th>Time Spent</th>
+                <th>Users</th>
+              </tr>
+            </thead>
+            <tbody id="journeyTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Autonomous AI Triage Feedback Inbox -->
+    <section class="card" id="feedbackSection">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">Autonomous AI Feedback &amp; Triage Inbox</h2>
+          <p class="card-desc">Annotated screenshots + voice clips evaluated by Gemini. Low-risk fixes auto-act; subjective changes await your 1-tap decision.</p>
+        </div>
+        <div class="pill-group" id="feedbackFilterGroup">
+          <button class="pill-btn active" data-status="queued_for_owner">Needs My Decision</button>
+          <button class="pill-btn" data-status="auto_acted">Auto-Acted</button>
+          <button class="pill-btn" data-status="approved">Approved</button>
+          <button class="pill-btn" data-status="dismissed">Dismissed</button>
+          <button class="pill-btn" data-status="all">All</button>
+        </div>
+      </div>
+
+      <div class="fb-list" id="feedbackList"></div>
+    </section>
+  </main>
+
+  <!-- Screenshot Zoom Modal -->
+  <div class="modal-backdrop" id="imgModal">
+    <div class="modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <strong style="color:var(--gold-bright); font-size:13px;" id="imgModalTitle">Annotated Screenshot</strong>
+        <button class="btn" id="imgModalClose">Close</button>
+      </div>
+      <img class="modal-img" id="imgModalImg" alt="Annotated feedback screenshot" />
+    </div>
+  </div>
+
+  <!-- Admin Token Modal -->
+  <div class="modal-backdrop" id="authModal">
+    <div class="modal-card" style="width:min(420px, 92vw);">
+      <h3 class="card-title">Owner Access Token Required</h3>
+      <p class="card-desc" style="margin-top:6px;">This Ops server has <code>ADMIN_SECRET</code> enabled. Enter your secret token to unlock analytics and triage actions.</p>
+      <input class="token-input" type="password" id="authTokenInput" placeholder="Paste ADMIN_SECRET…" />
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-gold" id="authSaveBtn">Unlock Dashboard</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      app: 'all',
+      range: 'all',
+      bookMetric: 'clicks',
+      selectedBookId: 'genesis',
+      selectedScreen: 'landing',
+      feedbackFilter: 'queued_for_owner',
+      feedbackInitialAutoSwitched: false,
+      autoRefresh: true,
+      stats: null,
+      feedbackItems: [],
+      token: localStorage.getItem('sb_ops_admin_token') || '',
+    };
+
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function fmtDuration(ms) {
+      const s = Math.max(0, Math.round((ms || 0) / 1000));
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      const remS = s % 60;
+      if (m < 60) return remS ? `${m}m ${remS}s` : `${m}m`;
+      const h = Math.floor(m / 60);
+      const remM = m % 60;
+      return `${h}h ${remM}m`;
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return '';
+      return new Date(ts).toLocaleString(undefined, {
+        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+      });
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const headers = { ...(opts.headers || {}) };
+      if (state.token) {
+        headers['Authorization'] = `Bearer ${state.token}`;
+      }
+      const res = await fetch(url, { ...opts, headers });
+      if (res.status === 401) {
+        document.getElementById('authModal').classList.add('open');
+        throw new Error('Unauthorized');
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: res.statusText }));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+      return res.json();
+    }
+
+    function heatColor(ratio) {
+      if (ratio <= 0) return { bg: 'rgba(255,255,255,0.025)', fg: '#8592a6' };
+      const r = Math.min(1, Math.max(0.08, ratio));
+      const alpha = (0.14 + r * 0.62).toFixed(2);
+      const g = Math.round(130 + r * 86);
+      const b = Math.round(52 + r * 62);
+      return {
+        bg: `rgba(216, ${g}, ${b}, ${alpha})`,
+        fg: r > 0.55 ? '#090b10' : '#f5ebd1',
+      };
+    }
+
+    function renderOverview(stats) {
+      const ov = stats.overview;
+      document.getElementById('kpiUsers').textContent = ov.uniqueUsersAllTime.toLocaleString();
+      document.getElementById('kpiUsersSub').textContent = `24h: ${ov.uniqueUsers24h} · 7d: ${ov.uniqueUsers7d}`;
+
+      document.getElementById('kpiSessions').textContent = ov.totalSessions.toLocaleString();
+      document.getElementById('kpiSessionsSub').textContent = `Avg session: ${fmtDuration(ov.avgSessionMs)} · ${ov.totalClicks} taps`;
+
+      document.getElementById('kpiTimeRead').textContent = fmtDuration(ov.totalTimeReadMs);
+      const mUsers = ov.appSplit.mobile.users || 0;
+      const wUsers = ov.appSplit.web.users || 0;
+      const totalSplit = Math.max(1, mUsers + wUsers);
+      document.getElementById('kpiAppSplitLabel').textContent = `Mobile: ${mUsers} users · Web: ${wUsers} users`;
+      document.getElementById('splitMobileBar').style.width = `${(mUsers / totalSplit) * 100}%`;
+      document.getElementById('splitWebBar').style.width = `${(wUsers / totalSplit) * 100}%`;
+
+      document.getElementById('kpiPending').textContent = ov.feedback.pendingOwner;
+      document.getElementById('kpiAutoActed').textContent = ov.feedback.autoActed;
+      document.getElementById('kpiAutoSub').textContent = `Approved: ${ov.feedback.approved} · Dismissed: ${ov.feedback.dismissed}`;
+    }
+
+    function renderBooksHeatmap(stats) {
+      const books = stats.booksHeatmap || [];
+      const metric = state.bookMetric;
+      const maxVal = Math.max(1, ...books.map((b) => b[metric] || 0));
+
+      const otBooks = books.filter((b) => b.testament === 'OT');
+      const ntBooks = books.filter((b) => b.testament === 'NT');
+
+      const otTotal = otBooks.reduce((acc, b) => acc + (b[metric] || 0), 0);
+      const ntTotal = ntBooks.reduce((acc, b) => acc + (b[metric] || 0), 0);
+      document.getElementById('otSummary').textContent =
+        metric === 'timeSpentMs' ? fmtDuration(otTotal) : `${otTotal} clicks`;
+      document.getElementById('ntSummary').textContent =
+        metric === 'timeSpentMs' ? fmtDuration(ntTotal) : `${ntTotal} clicks`;
+
+      const renderGrid = (containerId, list) => {
+        const el = document.getElementById(containerId);
+        el.innerHTML = list
+          .map((b) => {
+            const val = b[metric] || 0;
+            const ratio = val > 0 ? val / maxVal : 0;
+            const { bg, fg } = heatColor(ratio);
+            const labelVal = metric === 'timeSpentMs' ? fmtDuration(val) : `${val}`;
+            const sel = state.selectedBookId === b.id ? 'selected' : '';
+            return `
+              <div class="book-tile ${sel}" data-book-id="${esc(b.id)}" style="background:${bg};color:${fg}" title="${esc(b.name)}: ${b.clicks} clicks, ${fmtDuration(b.timeSpentMs)}">
+                <div class="book-short">${esc(b.short)}</div>
+                <div class="book-metric">${esc(labelVal)}</div>
+              </div>
+            `;
+          })
+          .join('');
+        el.querySelectorAll('.book-tile').forEach((tile) => {
+          tile.addEventListener('click', () => {
+            state.selectedBookId = tile.dataset.bookId;
+            renderBooksHeatmap(state.stats);
+          });
+        });
+      };
+
+      renderGrid('otBooksGrid', otBooks);
+      renderGrid('ntBooksGrid', ntBooks);
+
+      const selected = books.find((b) => b.id === state.selectedBookId) || books[0];
+      if (selected) {
+        document.getElementById('bookInspectBar').innerHTML = `
+          <div><strong style="color:var(--gold-bright)">${esc(selected.name)}</strong> (${esc(selected.testament)})</div>
+          <div>Clicks: <strong>${selected.clicks}</strong></div>
+          <div>Opens: <strong>${selected.opens}</strong></div>
+          <div>Time Spent: <strong>${fmtDuration(selected.timeSpentMs)}</strong></div>
+          <div>Unique Readers: <strong>${selected.uniqueUsers}</strong></div>
+        `;
+      }
+
+      const ranked = [...books]
+        .sort((a, b) => (b[metric] || 0) - (a[metric] || 0) || b.opens - a.opens)
+        .slice(0, 10);
+      document.getElementById('topBooksTable').innerHTML = ranked
+        .map(
+          (b, i) => `
+          <tr>
+            <td style="color:var(--text-dim)">${i + 1}</td>
+            <td><strong>${esc(b.name)}</strong></td>
+            <td>${b.clicks}</td>
+            <td>${b.opens}</td>
+            <td>${fmtDuration(b.timeSpentMs)}</td>
+            <td>${b.uniqueUsers}</td>
+          </tr>
+        `
+        )
+        .join('');
+    }
+
+    function drawPhoneWireframe(ctx, w, h, screen) {
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#070a10';
+      ctx.fillRect(0, 0, w, h);
+
+      // Dynamic Island / Top bar hint
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(14, 16, w - 28, 28);
+      ctx.fillStyle = 'rgba(216,180,106,0.28)';
+      ctx.fillRect(w / 2 - 28, 8, 56, 5);
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+      ctx.lineWidth = 1;
+
+      if (screen === 'landing') {
+        ctx.beginPath();
+        ctx.arc(w / 2, h * 0.44, 62, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(w / 2, h * 0.44, 92, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeRect(26, h * 0.78, w - 52, 34);
+      } else if (screen === 'exploded') {
+        for (let i = 0; i < 4; i++) {
+          ctx.strokeRect(20, 74 + i * 92, w - 40, 74);
+        }
+      } else if (screen === 'scroll') {
+        for (let y = 76; y < h - 60; y += 22) {
+          ctx.fillStyle = 'rgba(255,255,255,0.06)';
+          ctx.fillRect(22, y, w - 44, 8);
+        }
+      } else if (screen === 'provenance') {
+        ctx.strokeRect(18, 66, w - 36, 95);
+        ctx.fillStyle = 'rgba(216,180,106,0.07)';
+        ctx.fillRect(12, h * 0.42, w - 24, h * 0.54);
+        ctx.strokeRect(12, h * 0.42, w - 24, h * 0.54);
+      } else if (screen === 'codex' || screen === 'codices_list') {
+        ctx.strokeRect(22, 68, w - 44, 120);
+        for (let i = 0; i < 4; i++) {
+          ctx.strokeRect(22, 206 + i * 64, w - 44, 52);
+        }
+      } else if (screen === 'journey') {
+        ctx.strokeRect(20, 68, w - 40, 220);
+        ctx.strokeRect(20, 306, w - 40, 120);
+        ctx.strokeRect(20, h - 58, w - 40, 36);
+      } else {
+        ctx.strokeRect(20, 66, w - 40, 36);
+        for (let i = 0; i < 5; i++) {
+          ctx.strokeRect(20, 118 + i * 66, w - 40, 52);
+        }
+      }
+    }
+
+    function renderSpatialAndAreas(stats) {
+      const areas = stats.areasHeatmap || [];
+      const spatial = stats.spatialHeatmaps || {};
+
+      // Tabs
+      const tabsEl = document.getElementById('screenTabs');
+      tabsEl.innerHTML = areas
+        .map((a) => {
+          const active = a.screen === state.selectedScreen ? 'active' : '';
+          return `<button class="pill-btn ${active}" data-screen="${esc(a.screen)}">${esc(a.label)} (${a.clicks})</button>`;
+        })
+        .join('');
+      tabsEl.querySelectorAll('.pill-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.selectedScreen = btn.dataset.screen;
+          renderSpatialAndAreas(state.stats);
+        });
+      });
+
+      // Areas Table
+      const maxWeight = Math.max(
+        1,
+        ...areas.map((a) => (a.clicks || 0) + (a.timeSpentMs || 0) / 1000)
+      );
+      document.getElementById('areasTable').innerHTML = [...areas]
+        .sort((a, b) => b.timeSpentMs - a.timeSpentMs || b.clicks - a.clicks)
+        .map((a) => {
+          const score = (a.clicks || 0) + (a.timeSpentMs || 0) / 1000;
+          const pct = Math.round((score / maxWeight) * 100);
+          return `
+            <tr>
+              <td>
+                <strong>${esc(a.label)}</strong>
+                <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+              </td>
+              <td>${a.clicks}</td>
+              <td>${a.views}</td>
+              <td>${fmtDuration(a.timeSpentMs)}</td>
+              <td>${a.uniqueUsers}</td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      // Spatial Canvas
+      const canvas = document.getElementById('spatialCanvas');
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      drawPhoneWireframe(ctx, w, h, state.selectedScreen);
+
+      const screenData = spatial[state.selectedScreen] || { totalClicks: 0, buckets: [] };
+      const buckets = screenData.buckets || [];
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const b of buckets) {
+        const x = b.nx * w;
+        const y = b.ny * h;
+        const radius = 16 + b.weight * 26;
+        const grad = ctx.createRadialGradient(x, y, 1, x, y, radius);
+        if (b.weight > 0.65) {
+          grad.addColorStop(0, `rgba(235, 111, 117, ${0.42 + b.weight * 0.45})`);
+          grad.addColorStop(0.45, `rgba(245, 216, 142, ${0.28 + b.weight * 0.3})`);
+        } else {
+          grad.addColorStop(0, `rgba(94, 200, 229, ${0.32 + b.weight * 0.35})`);
+          grad.addColorStop(0.55, `rgba(216, 180, 106, 0.18)`);
+        }
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      document.getElementById('spatialMeta').textContent =
+        `${screenData.totalClicks} recorded taps · ${buckets.length} spatial zones`;
+
+      const hotspots = buckets.slice(0, 6);
+      const hotspotEl = document.getElementById('hotspotList');
+      if (hotspots.length === 0) {
+        hotspotEl.innerHTML = `<div class="empty-state" style="padding:14px;">No spatial tap coordinates recorded for this screen yet.</div>`;
+      } else {
+        hotspotEl.innerHTML = hotspots
+          .map(
+            (b, i) => `
+            <div class="hotspot-row">
+              <span>#${i + 1} · <strong>${esc(b.topLabel || 'Canvas Tap')}</strong> (${Math.round(b.nx * 100)}%, ${Math.round(b.ny * 100)}%)</span>
+              <span style="color:var(--gold-bright); font-weight:700;">${b.count} taps</span>
+            </div>
+          `
+          )
+          .join('');
+      }
+    }
+
+    function renderCodicesAndJourney(stats) {
+      const codices = stats.topCodices || [];
+      document.getElementById('codicesTable').innerHTML = codices
+        .map(
+          (c) => `
+          <tr>
+            <td><strong>${esc(c.title)}</strong></td>
+            <td>${c.opens}</td>
+            <td>${c.clicks}</td>
+            <td>${fmtDuration(c.timeSpentMs)}</td>
+            <td>${c.uniqueUsers}</td>
+          </tr>
+        `
+        )
+        .join('');
+
+      const journey = stats.journeyFunnel || [];
+      const maxViews = Math.max(1, ...journey.map((j) => j.views || 0));
+      document.getElementById('journeyTable').innerHTML = journey
+        .map((j) => {
+          const pct = Math.round(((j.views || 0) / maxViews) * 100);
+          return `
+            <tr>
+              <td style="color:var(--gold-bright); font-weight:700;">${j.step}</td>
+              <td>
+                <strong>${esc(j.title)}</strong>
+                <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+              </td>
+              <td>${j.views}</td>
+              <td>${fmtDuration(j.timeSpentMs)}</td>
+              <td>${j.uniqueUsers}</td>
+            </tr>
+          `;
+        })
+        .join('');
+    }
+
+    function statusBadge(item) {
+      if (item.status === 'auto_acted') {
+        return `<span class="badge badge-nobrainer">No-Brainer · Auto-Acted</span>`;
+      }
+      if (item.status === 'approved') {
+        return `<span class="badge badge-approved">Approved &amp; Dispatched</span>`;
+      }
+      if (item.status === 'dismissed') {
+        return `<span class="badge badge-dismissed">Dismissed</span>`;
+      }
+      return `<span class="badge badge-decision">Needs Owner Decision</span>`;
+    }
+
+    function uploadUrlWithToken(url) {
+      if (!url) return '';
+      if (!state.token) return url;
+      const sep = url.includes('?') ? '&' : '?';
+      return `${url}${sep}token=${encodeURIComponent(state.token)}`;
+    }
+
+    function renderFeedbackList(items) {
+      const el = document.getElementById('feedbackList');
+      if (!items || items.length === 0) {
+        el.innerHTML = `<div class="empty-state">No feedback items in this filter yet.</div>`;
+        return;
+      }
+
+      el.innerHTML = items
+        .map((item) => {
+          const ctx = item.context || {};
+          const ctxParts = [
+            ctx.stage ? `Screen: ${ctx.stage}` : null,
+            ctx.bookId ? `${ctx.bookId}${ctx.chapter ? ' ' + ctx.chapter : ''}${ctx.verse ? ':' + ctx.verse : ''}` : null,
+            ctx.sourceId ? `Codex: ${ctx.sourceId}` : null,
+            ctx.journeyStep ? `Journey #${ctx.journeyStep}` : null,
+          ].filter(Boolean);
+
+          const ssUrl = uploadUrlWithToken(item.screenshotUrl);
+          const audioUrl = uploadUrlWithToken(item.audioUrl);
+          const confPct = item.confidence != null ? `${Math.round(item.confidence * 100)}%` : '—';
+          const canDecide = item.status === 'queued_for_owner' || item.status === 'triaging';
+
+          return `
+            <article class="fb-card" data-fb-id="${esc(item.id)}">
+              <div class="fb-thumb-wrap">
+                ${
+                  ssUrl
+                    ? `<img class="fb-thumb" src="${esc(ssUrl)}" alt="Annotated screenshot" data-zoom-title="${esc(item.title || item.id)}" />`
+                    : `<div class="fb-no-thumb">No screenshot attached</div>`
+                }
+              </div>
+
+              <div>
+                <div class="badges">
+                  ${statusBadge(item)}
+                  <span class="badge badge-meta">${esc(item.app)}</span>
+                  <span class="badge badge-meta">${esc(item.category)}</span>
+                  <span class="badge badge-meta">Conf: ${confPct} · Risk: ${esc(item.riskLevel || '—')}</span>
+                </div>
+
+                <h3 class="fb-title">${esc(item.title || 'Feedback Submission')}</h3>
+                <div class="fb-meta-line">
+                  ${esc(fmtTime(item.createdAt))} · ${esc(ctxParts.join(' · ') || 'General screen')} · ID: <code>${esc(item.id)}</code>
+                </div>
+
+                ${audioUrl ? `<audio class="fb-audio" controls preload="none" src="${esc(audioUrl)}"></audio>` : ''}
+
+                ${
+                  item.text || item.transcript
+                    ? `<div class="fb-box">
+                        ${item.text ? `<div><strong>User Note:</strong> ${esc(item.text)}</div>` : ''}
+                        ${item.transcript ? `<div style="margin-top:4px;"><strong>Voice Transcript:</strong> ${esc(item.transcript)}</div>` : ''}
+                      </div>`
+                    : ''
+                }
+
+                ${
+                  item.reasoning
+                    ? `<div class="fb-box">
+                        <div><strong>AI Triage Reasoning:</strong> ${esc(item.reasoning)}</div>
+                        ${item.actionPlan ? `<div style="margin-top:5px; white-space:pre-line;"><strong>Action Plan:</strong>\n${esc(item.actionPlan)}</div>` : ''}
+                      </div>`
+                    : ''
+                }
+
+                ${
+                  (item.suggestedFiles || []).length
+                    ? `<div class="file-chips">${item.suggestedFiles.map((f) => `<span class="file-chip">${esc(f)}</span>`).join('')}</div>`
+                    : ''
+                }
+
+                <div class="fb-actions">
+                  ${
+                    canDecide
+                      ? `<button class="btn btn-gold" data-action="approve" data-id="${esc(item.id)}">Approve &amp; Act</button>
+                         <button class="btn btn-danger" data-action="dismiss" data-id="${esc(item.id)}">Dismiss</button>`
+                      : ''
+                  }
+                  ${
+                    item.githubIssueUrl
+                      ? `<a class="issue-link" href="${esc(item.githubIssueUrl)}" target="_blank" rel="noopener">GitHub Issue #${esc(item.githubIssueNumber || '')}</a>`
+                      : ''
+                  }
+                  ${
+                    item.githubDispatchSent
+                      ? `<span class="badge badge-approved">Actions Dispatched</span>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+
+      el.querySelectorAll('.fb-thumb').forEach((img) => {
+        img.addEventListener('click', () => {
+          document.getElementById('imgModalImg').src = img.src;
+          document.getElementById('imgModalTitle').textContent = img.dataset.zoomTitle || 'Screenshot';
+          document.getElementById('imgModal').classList.add('open');
+        });
+      });
+
+      el.querySelectorAll('button[data-action]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.id;
+          const action = btn.dataset.action;
+          btn.disabled = true;
+          const orig = btn.textContent;
+          btn.textContent = action === 'approve' ? 'Acting…' : 'Dismissing…';
+          try {
+            await apiFetch(`/api/feedback/${encodeURIComponent(id)}/decide`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action }),
+            });
+            await refreshAll();
+          } catch (err) {
+            alert(`Action failed: ${err.message}`);
+            btn.disabled = false;
+            btn.textContent = orig;
+          }
+        });
+      });
+    }
+
+    async function refreshAll() {
+      try {
+        const [health, stats, fb] = await Promise.all([
+          apiFetch('/health'),
+          apiFetch(`/api/dashboard/stats?app=${encodeURIComponent(state.app)}&range=${encodeURIComponent(state.range)}`),
+          apiFetch(`/api/feedback?status=${encodeURIComponent(state.feedbackFilter)}`),
+        ]);
+
+        state.stats = stats;
+        state.feedbackItems = fb.items || [];
+
+        // Auto-switch to 'all' on initial load if no items are pending owner decision
+        if (!state.feedbackInitialAutoSwitched) {
+          state.feedbackInitialAutoSwitched = true;
+          if (state.feedbackFilter === 'queued_for_owner' && state.feedbackItems.length === 0 && (stats.overview?.feedback?.total || 0) > 0) {
+            state.feedbackFilter = 'all';
+            document.querySelectorAll('#feedbackFilterGroup .pill-btn').forEach((b) => {
+              b.classList.toggle('active', b.dataset.status === 'all');
+            });
+            const allFb = await apiFetch('/api/feedback?status=all');
+            state.feedbackItems = allFb.items || [];
+          }
+        }
+
+        const caps = [];
+        caps.push(health.geminiConfigured ? 'Gemini: Active' : 'Gemini: Fallback');
+        caps.push(health.githubConfigured ? 'GitHub: Connected' : 'GitHub: Local');
+        document.getElementById('statusCaps').textContent = caps.join(' · ');
+        document.getElementById('lastUpdated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+
+        renderOverview(stats);
+        renderBooksHeatmap(stats);
+        renderSpatialAndAreas(stats);
+        renderCodicesAndJourney(stats);
+        renderFeedbackList(state.feedbackItems);
+      } catch (err) {
+        if (err.message !== 'Unauthorized') {
+          console.error('Refresh error:', err);
+        }
+      }
+    }
+
+    // Bind filter controls
+    function bindPillGroup(groupId, attr, onSelect) {
+      const group = document.getElementById(groupId);
+      group.querySelectorAll('.pill-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          group.querySelectorAll('.pill-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          onSelect(btn.dataset[attr]);
+        });
+      });
+    }
+
+    bindPillGroup('appFilterGroup', 'app', (val) => {
+      state.app = val;
+      refreshAll();
+    });
+    bindPillGroup('rangeFilterGroup', 'range', (val) => {
+      state.range = val;
+      refreshAll();
+    });
+    bindPillGroup('bookMetricGroup', 'metric', (val) => {
+      state.bookMetric = val;
+      if (state.stats) renderBooksHeatmap(state.stats);
+    });
+    bindPillGroup('feedbackFilterGroup', 'status', (val) => {
+      state.feedbackFilter = val;
+      refreshAll();
+    });
+
+    document.getElementById('refreshBtn').addEventListener('click', refreshAll);
+    document.getElementById('autoRefreshBtn').addEventListener('click', (e) => {
+      state.autoRefresh = !state.autoRefresh;
+      e.target.textContent = `Auto: ${state.autoRefresh ? 'ON' : 'OFF'}`;
+    });
+
+    document.getElementById('imgModalClose').addEventListener('click', () => {
+      document.getElementById('imgModal').classList.remove('open');
+    });
+    document.getElementById('imgModal').addEventListener('click', (e) => {
+      if (e.target.id === 'imgModal') e.target.classList.remove('open');
+    });
+
+    document.getElementById('authSaveBtn').addEventListener('click', () => {
+      state.token = document.getElementById('authTokenInput').value.trim();
+      localStorage.setItem('sb_ops_admin_token', state.token);
+      document.getElementById('authModal').classList.remove('open');
+      refreshAll();
+    });
+
+    refreshAll();
+    setInterval(() => {
+      if (state.autoRefresh && !document.hidden) refreshAll();
+    }, 15_000);
+  </script>
+</body>
+</html>

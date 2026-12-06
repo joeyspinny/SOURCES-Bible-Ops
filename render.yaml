@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: sources-bible-ops
+    runtime: docker
+    plan: starter
+    region: oregon
+    healthCheckPath: /health
+    disk:
+      name: sources-bible-ops-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: "8787"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: DATA_DIR
+        value: "/app/data"
+      - key: ALLOWED_ORIGINS
+        value: "*"
+      - key: ADMIN_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO_MOBILE
+        value: "joeyspinny/SOURCES-Bible-Mobile"
+      - key: GITHUB_REPO_WEB
+        value: "joeyspinny/SOURCES-Bible-Web"
