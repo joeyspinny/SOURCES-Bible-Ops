@@ -315,7 +315,7 @@ export async function dispatchFeedbackFix(repo, item, triage, issueNumber, issue
   });
 }
 
-export async function triageFeedback(item, dbStore) {
+export async function triageFeedback(item, dbStore, { baseUrl = '' } = {}) {
   const apiKey = process.env.GEMINI_API_KEY;
   let triage;
   if (apiKey) {
@@ -362,7 +362,7 @@ export async function triageFeedback(item, dbStore) {
     }
   }
 
-  return dbStore.updateFeedbackTriage(item.id, {
+  const updated = dbStore.updateFeedbackTriage(item.id, {
     transcript: triage.transcript,
     triage,
     decision: triage.decision,
@@ -379,6 +379,32 @@ export async function triageFeedback(item, dbStore) {
     githubIssueUrl,
     githubDispatchSent,
   });
+
+  if (process.env.RESEND_API_KEY && process.env.OWNER_EMAIL) {
+    const screenshotBase64 = readUploadBase64(dbStore.uploadsDir, item.screenshotFile);
+    const ext = path.extname(item.screenshotFile || '').toLowerCase();
+    const screenshotMimeType =
+      ext === '.jpg' || ext === '.jpeg'
+        ? 'image/jpeg'
+        : ext === '.webp'
+          ? 'image/webp'
+          : 'image/png';
+    const emailRes = await sendFeedbackEmailAlert({
+      env: process.env,
+      baseUrl,
+      item: updated || item,
+      triage,
+      status,
+      screenshotBase64,
+      screenshotMimeType,
+      githubIssueUrl,
+    });
+    if (!emailRes.ok && !emailRes.skipped) {
+      console.warn(`[email] alert failed for ${item.id}:`, emailRes.reason);
+    }
+  }
+
+  return updated;
 }
 
 export async function executeOwnerApproval(item, dbStore, ownerNote = null) {

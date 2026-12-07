@@ -1,0 +1,361 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import worker from './cloudflare/worker.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Minimal in-memory Cloudflare D1 adapter backed by Node 22's native SQLite
+ * so we execute cloudflare/schema.sql and cloudflare/worker.mjs verbatim.
+ */
+function createMockD1() {
+  const sqlite = new DatabaseSync(':memory:');
+  const schemaSql = fs.readFileSync(path.join(__dirname, 'cloudflare', 'schema.sql'), 'utf8');
+  sqlite.exec(schemaSql);
+
+  function makePrepared(sql, bound = []) {
+    return {
+      bind(...args) {
+        return makePrepared(sql, args);
+      },
+      async first(colName) {
+        const row = sqlite.prepare(sql).get(...bound);
+        if (!row) return null;
+        if (colName) return row[colName];
+        return row;
+      },
+      async all() {
+        const results = sqlite.prepare(sql).all(...bound);
+        return { success: true, results };
+      },
+      async run() {
+        const info = sqlite.prepare(sql).run(...bound);
+        return { success: true, meta: { changes: info.changes, last_row_id: info.lastInsertRowid } };
+      },
+      _sql: sql,
+      _bound: bound,
+    };
+  }
+
+  return {
+    sqlite,
+    prepare(sql) {
+      return makePrepared(sql);
+    },
+    async batch(stmts) {
+      sqlite.exec('BEGIN IMMEDIATE');
+      const out = [];
+      try {
+        for (const st of stmts) {
+          const isSelect = /^\s*SELECT\b/i.test(st._sql);
+          if (isSelect) {
+            out.push(await st.all());
+          } else {
+            out.push(await st.run());
+          }
+        }
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  };
+}
+
+async function runTests() {
+  const db = createMockD1();
+  const baseUrl = 'https://sources-bible-ops.test.workers.dev';
+  const env = {
+    DB: db,
+    ALLOWED_ORIGINS: '*',
+    ADMIN_SECRET: 'super-secret-owner-key',
+    GEMINI_API_KEY: 'test-gemini-key',
+    GEMINI_MODEL: 'gemini-2.5-flash',
+    GITHUB_TOKEN: 'test-github-token',
+    GITHUB_REPO_MOBILE: 'joeyspinny/SOURCES-Bible-Mobile',
+    GITHUB_REPO_WEB: 'joeyspinny/SOURCES-Bible-Web',
+    RESEND_API_KEY: 're_test_key_123',
+    OWNER_EMAIL: 'owner@example.com',
+    EMAIL_FROM: 'SOURCES Bible Ops <onboarding@resend.dev>',
+  };
+
+  const sentEmails = [];
+  const githubCalls = [];
+  const geminiCalls = [];
+  let nextGeminiDecision = 'NEEDS_OWNER_DECISION';
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const bodyText = init.body ? String(init.body) : '';
+    const parsedBody = bodyText ? JSON.parse(bodyText) : null;
+
+    if (url.includes('generativelanguage.googleapis.com')) {
+      geminiCalls.push({ url, body: parsedBody });
+      const verdict =
+        nextGeminiDecision === 'NO_BRAINER'
+          ? {
+              decision: 'NO_BRAINER',
+              confidence: 0.94,
+              title: 'Fix typo on Isaiah 53 header',
+              summary: 'Misspelled scroll subtitle on Isaiah 53.',
+              transcript: 'There is a typo in the Isaiah header',
+              reasoning: 'Unambiguous spelling fix with zero behavioral risk.',
+              riskLevel: 'low',
+              suggestedFiles: ['src/components/FloatingScrollReader.tsx'],
+              actionPlan: 'Correct spelling in FloatingScrollReader.tsx and rebuild.',
+            }
+          : {
+              decision: 'NEEDS_OWNER_DECISION',
+              confidence: 0.88,
+              title: 'Consider parchment palette tweak',
+              summary: 'User suggests making the scroll background warmer gold.',
+              transcript: 'Maybe make the scroll background a bit warmer gold',
+              reasoning: 'Subjective visual design preference requiring owner sign-off.',
+              riskLevel: 'medium',
+              suggestedFiles: ['src/styles/scrollReader.css'],
+              actionPlan: 'Review screenshot and decide whether to adjust CSS palette.',
+            };
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(verdict) }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('api.github.com')) {
+      githubCalls.push({ url, body: parsedBody });
+      if (url.endsWith('/issues')) {
+        return new Response(
+          JSON.stringify({
+            number: 42,
+            html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Mobile/issues/42',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/dispatches')) {
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (url.includes('api.resend.com/emails')) {
+      sentEmails.push({ url, auth: init.headers?.Authorization, body: parsedBody });
+      return new Response(JSON.stringify({ id: `email_${sentEmails.length}` }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return originalFetch(input, init);
+  };
+
+  const waitUntilPromises = [];
+  const ctx = {
+    waitUntil(p) {
+      waitUntilPromises.push(p);
+    },
+  };
+
+  async function call(pathname, { method = 'GET', headers = {}, body = undefined } = {}) {
+    const req = new Request(`${baseUrl}${pathname}`, {
+      method,
+      headers,
+      body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
+    });
+    return worker.fetch(req, env, ctx);
+  }
+
+  try {
+    // 1. Health & Dashboard
+    const healthRes = await call('/health');
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.status, 'ok');
+    assert.equal(health.runtime, 'cloudflare-workers-d1');
+    assert.equal(health.geminiConfigured, true);
+    assert.equal(health.githubConfigured, true);
+    assert.equal(health.emailConfigured, true);
+
+    const dashRes = await call('/dashboard');
+    assert.equal(dashRes.status, 200);
+    const dashHtml = await dashRes.text();
+    assert.ok(dashHtml.includes('SOURCES'), 'dashboard HTML should render');
+    assert.ok(dashHtml.includes('Email: Active'), 'dashboard HTML should include email status indicator');
+
+    // 2. Telemetry & Admin Auth
+    const telRes = await call('/api/telemetry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'TestPhone/1.0' },
+      body: {
+        app: 'mobile',
+        anonUserId: 'u_cf_1',
+        sessionId: 's_cf_1',
+        viewport: { w: 390, h: 844 },
+        events: [
+          { type: 'scroll_open', screen: 'scroll', bookId: 'isaiah', chapter: 53, durationMs: 12000 },
+          { type: 'click', screen: 'scroll', bookId: 'isaiah', nx: 0.45, ny: 0.62, label: 'verse-11' },
+          { type: 'codex_open', screen: 'codex', sourceId: 'dead-sea-scrolls', durationMs: 5000 },
+          { type: 'journey_step', screen: 'journey', journeyStep: 3, durationMs: 3000 },
+        ],
+      },
+    });
+    assert.equal(telRes.status, 200);
+    const telJson = await telRes.json();
+    assert.equal(telJson.accepted, 4);
+
+    // Unauthenticated stats should fail 401
+    const unauthStats = await call('/api/dashboard/stats');
+    assert.equal(unauthStats.status, 401);
+
+    // Authenticated stats should return full heatmap data
+    const statsRes = await call('/api/dashboard/stats?app=mobile&range=24h', {
+      headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+    });
+    assert.equal(statsRes.status, 200);
+    const stats = await statsRes.json();
+    assert.equal(stats.overview.uniqueUsersAllTime, 1);
+    assert.equal(stats.overview.totalClicks, 1);
+    const isaiah = stats.booksHeatmap.find((b) => b.id === 'isaiah');
+    assert.ok(isaiah && isaiah.opens === 1 && isaiah.rawClicks === 1 && isaiah.timeSpentMs === 12000);
+    assert.equal(stats.spatialHeatmaps.scroll.totalClicks, 1);
+
+    // 3. Feedback with >600 KB base64 screenshot (multi-chunk D1 storage!) + voice clip
+    // Build a 450 KB binary buffer so base64 length is 600,000 chars (> MEDIA_B64_CHUNK_CHARS = 560,000 -> 2 chunks!)
+    const bigPngBytes = new Uint8Array(450_000);
+    for (let i = 0; i < bigPngBytes.length; i++) bigPngBytes[i] = i % 251;
+    const bigPngB64 = Buffer.from(bigPngBytes).toString('base64');
+    const audioBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    const audioB64 = Buffer.from(audioBytes).toString('base64');
+
+    nextGeminiDecision = 'NEEDS_OWNER_DECISION';
+    const fbRes = await call('/api/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        app: 'mobile',
+        anonUserId: 'u_cf_1',
+        sessionId: 's_cf_1',
+        category: 'Design',
+        text: 'Maybe make the scroll background warmer gold',
+        screenshotDataUrl: `data:image/png;base64,${bigPngB64}`,
+        audioDataUrl: `data:audio/webm;base64,${audioB64}`,
+        audioMimeType: 'audio/webm',
+        context: { stage: 'scroll', bookId: 'isaiah', chapter: 53, verse: 11 },
+      },
+    });
+    assert.equal(fbRes.status, 201);
+    const fbJson = await fbRes.json();
+    await Promise.allSettled(waitUntilPromises);
+
+    assert.equal(fbJson.ok, true);
+    assert.equal(fbJson.triaged, true);
+    assert.equal(fbJson.item.status, 'queued_for_owner');
+    assert.equal(fbJson.item.decision, 'NEEDS_OWNER_DECISION');
+    assert.ok(fbJson.item.screenshotUrl.startsWith('/uploads/'));
+    assert.ok(fbJson.item.audioUrl.startsWith('/uploads/'));
+
+    // Verify chunk count in D1 is 2 for the large screenshot
+    const metaRow = db.sqlite
+      .prepare(`SELECT chunk_count, byte_length FROM media_files WHERE filename = ?`)
+      .get(fbJson.item.screenshotUrl.replace('/uploads/', ''));
+    assert.equal(metaRow.chunk_count, 2);
+    assert.equal(metaRow.byte_length, 450_000);
+
+    // Verify GET /uploads/:file reassembles exact bytes
+    const imgRes = await call(fbJson.item.screenshotUrl);
+    assert.equal(imgRes.status, 200);
+    const fetchedImgBytes = new Uint8Array(await imgRes.arrayBuffer());
+    assert.equal(fetchedImgBytes.length, bigPngBytes.length);
+    assert.equal(fetchedImgBytes[0], bigPngBytes[0]);
+    assert.equal(fetchedImgBytes[449_999], bigPngBytes[449_999]);
+
+    // Verify HTTP Range request on audio upload
+    const rangeRes = await call(fbJson.item.audioUrl, { headers: { Range: 'bytes=0-3' } });
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get('Content-Range'), 'bytes 0-3/16');
+    const rangeBytes = new Uint8Array(await rangeRes.arrayBuffer());
+    assert.deepEqual(Array.from(rangeBytes), [0x1a, 0x45, 0xdf, 0xa3]);
+
+    // Verify Gemini received screenshot + audio inlineData
+    assert.equal(geminiCalls.length, 1);
+    assert.equal(geminiCalls[0].body.contents[0].parts.length, 3);
+
+    // Verify Resend email alert was sent with screenshot attachment & 1-click approve link
+    assert.equal(sentEmails.length, 1);
+    const email1 = sentEmails[0];
+    assert.equal(email1.auth, 'Bearer re_test_key_123');
+    assert.deepEqual(email1.body.to, ['owner@example.com']);
+    assert.ok(email1.body.subject.startsWith('[NEEDS DECISION]'));
+    assert.equal(email1.body.attachments.length, 1);
+    assert.equal(email1.body.attachments[0].content.length, bigPngB64.length);
+    assert.ok(email1.body.html.includes('Approve &amp; Act'));
+    assert.ok(email1.body.html.includes('Dismiss'));
+
+    // Extract signed approve URL from plain text email body
+    const approveMatch = email1.body.text.match(/Approve & Act: (https:\/\/\S+)/);
+    assert.ok(approveMatch, 'email text should contain signed Approve & Act link');
+    const approvePath = approveMatch[1].replace(baseUrl, '');
+
+    // Tampered signature must fail 403
+    const badRes = await call(`${approvePath.slice(0, -4)}0000`);
+    assert.equal(badRes.status, 403);
+
+    // Valid signed link approves & dispatches to GitHub
+    const githubCountBefore = githubCalls.length;
+    const okApproveRes = await call(approvePath);
+    assert.equal(okApproveRes.status, 200);
+    const okApproveHtml = await okApproveRes.text();
+    assert.ok(okApproveHtml.includes('Approved &amp; Dispatched'));
+    assert.ok(githubCalls.length > githubCountBefore, 'email approval should trigger GitHub dispatch');
+
+    // Verify DB status updated to approved
+    const fbListRes = await call('/api/feedback?status=approved', {
+      headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+    });
+    const fbList = await fbListRes.json();
+    assert.equal(fbList.items.length, 1);
+    assert.equal(fbList.items[0].id, fbJson.item.id);
+    assert.equal(fbList.items[0].ownerNote, 'Approved via email');
+
+    // 4. NO_BRAINER auto-act feedback + email alert
+    nextGeminiDecision = 'NO_BRAINER';
+    const nbRes = await call('/api/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        app: 'mobile',
+        anonUserId: 'u_cf_2',
+        sessionId: 's_cf_2',
+        category: 'Bug',
+        text: 'There is a typo in the Isaiah 53 header',
+        context: { stage: 'scroll', bookId: 'isaiah', chapter: 53 },
+      },
+    });
+    assert.equal(nbRes.status, 201);
+    const nbJson = await nbRes.json();
+    await Promise.allSettled(waitUntilPromises);
+
+    assert.equal(nbJson.item.status, 'auto_acted');
+    assert.equal(nbJson.item.githubDispatchSent, true);
+    assert.equal(sentEmails.length, 2);
+    assert.ok(sentEmails[1].body.subject.startsWith('[AUTO-ACTED · NO-BRAINER]'));
+    assert.ok(!sentEmails[1].body.html.includes('Approve &amp; Act'), 'auto-acted email omits approve button');
+
+    console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.sqlite.close();
+  }
+}
+
+runTests().catch((err) => {
+  console.error('TEST FAILED:', err);
+  process.exit(1);
+});

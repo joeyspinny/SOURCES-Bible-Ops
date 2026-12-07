@@ -4,6 +4,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDatabase } from './db.mjs';
+import {
+  isEmailConfigured,
+  renderEmailActionResultHtml,
+  verifyEmailAction,
+} from './emailNotifier.mjs';
 import { executeOwnerApproval, triageFeedback } from './triageListener.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -178,6 +183,7 @@ export function createAppServer({
           ...stats,
           geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
           githubConfigured: Boolean(process.env.GITHUB_TOKEN),
+          emailConfigured: isEmailConfigured(process.env),
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
         });
         return;
@@ -329,9 +335,14 @@ export function createAppServer({
           audioMimeType,
         };
 
+        const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+        const publicBaseUrl = (
+          process.env.PUBLIC_BASE_URL || `${proto}://${req.headers.host || 'localhost'}`
+        ).replace(/\/$/, '');
+
         // Run autonomous triage asynchronously; await up to 8s so clients get immediate verdict
         // while slower multimodal calls finish cleanly in the background.
-        const triagePromise = triageFeedback(triageInput, dbStore)
+        const triagePromise = triageFeedback(triageInput, dbStore, { baseUrl: publicBaseUrl })
           .catch((err) => {
             console.error(`[feedback] triage error for ${id}:`, err);
             return dbStore.getFeedbackById(id);
@@ -352,6 +363,78 @@ export function createAppServer({
           triaged: raceResult.finished,
           item: finalItem,
         });
+        return;
+      }
+
+      // GET /api/feedback/:id/email-action?action=approve|dismiss&exp=...&sig=...
+      const emailActionMatch = pathname.match(/^\/api\/feedback\/([^/]+)\/email-action$/);
+      if (req.method === 'GET' && emailActionMatch) {
+        const id = decodeURIComponent(emailActionMatch[1]);
+        const action = String(urlObj.searchParams.get('action') || '').toLowerCase();
+        const exp = urlObj.searchParams.get('exp');
+        const sig = urlObj.searchParams.get('sig');
+        const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+        const publicBaseUrl = (
+          process.env.PUBLIC_BASE_URL || `${proto}://${req.headers.host || 'localhost'}`
+        ).replace(/\/$/, '');
+        const dashboardUrl = `${publicBaseUrl}/dashboard`;
+
+        const valid = await verifyEmailAction(process.env, id, action, exp, sig);
+        if (!valid) {
+          res.writeHead(403, { ...cors, 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(
+            renderEmailActionResultHtml({
+              ok: false,
+              title: 'Link Expired or Invalid',
+              message:
+                'This email action link is invalid or expired. You can still review this item in the Ops Dashboard.',
+              dashboardUrl,
+            })
+          );
+          return;
+        }
+
+        const existing = dbStore.getFeedbackById(id);
+        if (!existing) {
+          res.writeHead(404, { ...cors, 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(
+            renderEmailActionResultHtml({
+              ok: false,
+              title: 'Feedback Not Found',
+              message: `No feedback item with ID "${id}" was found.`,
+              dashboardUrl,
+            })
+          );
+          return;
+        }
+
+        if (action === 'approve') {
+          const result = await executeOwnerApproval(existing, dbStore, 'Approved via email');
+          res.writeHead(200, { ...cors, 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(
+            renderEmailActionResultHtml({
+              ok: true,
+              title: 'Approved & Dispatched',
+              message: result.item?.githubIssueUrl
+                ? `Feedback "${result.item.title || id}" has been approved and sent to GitHub.`
+                : `Feedback "${result.item?.title || id}" has been marked Approved in your Ops Dashboard.`,
+              dashboardUrl,
+              githubIssueUrl: result.item?.githubIssueUrl || null,
+            })
+          );
+          return;
+        }
+
+        dbStore.decideFeedback(id, { status: 'dismissed', ownerNote: 'Dismissed via email' });
+        res.writeHead(200, { ...cors, 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          renderEmailActionResultHtml({
+            ok: true,
+            title: 'Feedback Dismissed',
+            message: `Feedback "${existing.title || id}" has been dismissed and archived.`,
+            dashboardUrl,
+          })
+        );
         return;
       }
 

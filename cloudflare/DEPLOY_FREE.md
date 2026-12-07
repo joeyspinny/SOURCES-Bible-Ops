@@ -1,0 +1,110 @@
+# \$0 Forever Deploy Guide — Cloudflare Workers + D1 + Email Alerts
+
+Run **SOURCES Bible Ops** (always-on, zero cold-start sleep, 66-book & spatial heatmaps, annotated screenshot + voice feedback, Gemini 2.5 Flash AI triage, and instant Email alerts with 1-click Approve/Dismiss) for **\$0/month — no credit card and no custom domain required**.
+
+---
+
+## What You Need (All \$0 Free Tiers, No Credit Card)
+1. **Cloudflare account** (free): https://dash.cloudflare.com/sign-up  
+   - Free Workers: 100,000 requests/day, always on, free `*.workers.dev` HTTPS URL.
+   - Free D1 SQLite: 5 GB persistent storage (stores all heatmaps, feedback, screenshots, and voice clips).
+2. **Resend account** (free): https://resend.com/signup  
+   - Free tier: 3,000 emails/month (100/day).
+   - **No custom domain needed:** Resend lets you send from `onboarding@resend.dev` directly to the email address you signed up with!
+   - Create an API key (`re_...`) under **API Keys → Create API Key**.
+3. **Google AI Studio key** *(optional, free)*: https://aistudio.google.com/apikey  
+   - Powers multimodal `gemini-2.5-flash` triage (reads annotated screenshots + transcribes voice notes). Without it, deterministic triage still runs automatically.
+4. **GitHub Personal Access Token** *(optional, free)*: https://github.com/settings/tokens  
+   - Lets `NO_BRAINER` fixes (and anything you click **Approve & Act** on in your email) auto-create GitHub Issues and trigger `auto-feedback-fix.yml`.
+
+---
+
+## Step 1 — Clone & Log Into Wrangler (1 Minute)
+
+```bash
+git clone https://github.com/joeyspinny/SOURCES-Bible-Ops.git
+cd SOURCES-Bible-Ops
+npx wrangler login
+```
+*(Opens your browser once to authorize your free Cloudflare account.)*
+
+---
+
+## Step 2 — Create Your Free D1 Database & Apply Schema (1 Minute)
+
+```bash
+npx wrangler d1 create sources-bible-ops-db
+```
+
+Copy the **`database_id`** UUID printed in the terminal and paste it into `cloudflare/wrangler.toml` replacing `REPLACE_WITH_YOUR_D1_DATABASE_ID`.
+
+Then initialize the tables on Cloudflare:
+
+```bash
+npx wrangler d1 execute sources-bible-ops-db --config cloudflare/wrangler.toml --remote --file cloudflare/schema.sql
+```
+
+---
+
+## Step 3 — Set Your Secrets (1 Minute)
+
+Run these commands and paste each value when prompted:
+
+```bash
+# Required for email alerts (Resend free tier — no custom domain needed!)
+npx wrangler secret put RESEND_API_KEY --config cloudflare/wrangler.toml
+npx wrangler secret put OWNER_EMAIL --config cloudflare/wrangler.toml
+
+# Recommended: strong password to protect your /dashboard & stats APIs
+npx wrangler secret put ADMIN_SECRET --config cloudflare/wrangler.toml
+
+# Optional: Gemini 2.5 Flash multimodal screenshot + voice triage (free tier)
+npx wrangler secret put GEMINI_API_KEY --config cloudflare/wrangler.toml
+
+# Optional: auto-create GitHub Issues + fire repository_dispatch on approved/no-brainer items
+npx wrangler secret put GITHUB_TOKEN --config cloudflare/wrangler.toml
+```
+
+> **Tip:** Make sure `OWNER_EMAIL` is the **exact email address** you used to sign up for Resend when using the default `onboarding@resend.dev` sender.
+
+---
+
+## Step 4 — Deploy to Cloudflare Workers (30 Seconds)
+
+```bash
+npx wrangler deploy --config cloudflare/wrangler.toml
+```
+
+Wrangler prints your permanent free HTTPS URL, e.g.:
+```
+https://sources-bible-ops.<your-subdomain>.workers.dev
+```
+
+Verify it’s live:
+- Health check: `https://sources-bible-ops.<your-subdomain>.workers.dev/health`  
+  *(Should show `"status":"ok"`, `"runtime":"cloudflare-workers-d1"`, `"emailConfigured":true`.)*
+- Owner Dashboard: `https://sources-bible-ops.<your-subdomain>.workers.dev/dashboard`
+
+---
+
+## Step 5 — Connect Your Live GitHub Pages Apps (1 Minute)
+
+In **BOTH** GitHub repos (`joeyspinny/SOURCES-Bible-Mobile` and `joeyspinny/SOURCES-Bible-Web`):
+1. Go to **Settings → Secrets and variables → Actions → Variables** tab.
+2. Click **New repository variable**:
+   - **Name:** `VITE_OPS_ENDPOINT`
+   - **Value:** `https://sources-bible-ops.<your-subdomain>.workers.dev` *(no trailing slash)*
+3. Go to **Actions → Deploy to GitHub Pages → Run workflow** (on `main`).
+
+> **Instant Phone Test (Before Even Rebuilding):** Open your phone app URL with `?ops=https://sources-bible-ops.<your-subdomain>.workers.dev` once—it saves automatically to `localStorage` and starts sending feedback & heatmaps immediately!
+
+---
+
+## What Happens When a User Sends Feedback
+1. User taps the **Feedback** button, draws on the screenshot, records a voice note or types text, and taps **Send**.
+2. Your Cloudflare Worker stores the screenshot + voice clip inside D1, runs **Gemini 2.5 Flash** triage, and classifies it as **`NO_BRAINER`** or **`NEEDS_OWNER_DECISION`**.
+3. Within ~2–5 seconds, **you receive an email** with:
+   - The AI verdict, confidence score, and exact Bible book / verse / screen context
+   - The user’s note + voice transcript + link to play the voice clip
+   - The **annotated screenshot attached directly in the email**
+   - **1-click `Approve & Act` and `Dismiss` buttons** (cryptographically signed with HMAC-SHA256—just tap from your phone inbox!) plus a link to your `/dashboard`.

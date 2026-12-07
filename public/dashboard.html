@@ -1357,6 +1357,9 @@
         const caps = [];
         caps.push(health.geminiConfigured ? 'Gemini: Active' : 'Gemini: Fallback');
         caps.push(health.githubConfigured ? 'GitHub: Connected' : 'GitHub: Local');
+        if (typeof health.emailConfigured === 'boolean') {
+          caps.push(health.emailConfigured ? 'Email: Active' : 'Email: Off');
+        }
         document.getElementById('statusCaps').textContent = caps.join(' · ');
         document.getElementById('lastUpdated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
 

@@ -10,7 +10,10 @@
   "scripts": {
     "start": "node server.mjs",
     "dev": "node --watch server.mjs",
-    "test": "node test_ops.mjs"
+    "cf:sync-dashboard": "node scripts/sync-dashboard-html.mjs",
+    "test:node": "node test_ops.mjs",
+    "test:cf": "node test_cloudflare_worker.mjs",
+    "test": "node test_ops.mjs && node test_cloudflare_worker.mjs"
   },
   "keywords": [
     "sources-bible",

@@ -11,7 +11,11 @@ A self-contained, zero-dependency Node.js 22 service powering real-time telemetr
   - Falls back deterministically when `GEMINI_API_KEY` is unset so the pipeline works out of the box.
   - Low-risk `NO_BRAINER` fixes (`confidence >= 0.82`) automatically create a labeled GitHub Issue and fire `repository_dispatch` (`feedback-no-brainer`) when `GITHUB_TOKEN` is set.
   - Subjective/design requests queue cleanly in the **Owner Decision Queue** on `/dashboard` for 1-tap **Approve & Act** or **Dismiss**.
+- **Email Alerts with 1-Click Decisions (`emailNotifier.mjs`)**: Sends instant HTML + plain-text alerts via **Resend** (free tier: 3,000 emails/mo, no credit card, no custom domain needed with `onboarding@resend.dev`) including the annotated screenshot attachment, voice transcript/link, AI analysis, and cryptographically signed 1-click **Approve & Act** / **Dismiss** buttons.
 - **Owner Command Dashboard (`GET /dashboard` & `GET /`)**: Dark museum-obsidian mobile + desktop dashboard.
+- **Two Runtimes Included**:
+  - **\$0 Forever (Recommended):** Cloudflare Workers + D1 SQLite ([`cloudflare/DEPLOY_FREE.md`](./cloudflare/DEPLOY_FREE.md)) — always-on, zero cold starts, 5 GB persistent DB, no credit card, no custom domain.
+  - **Docker / Node 22:** Render / Fly.io ([`DEPLOY.md`](./DEPLOY.md)).
 
 ## Local Quickstart
 
@@ -28,4 +32,5 @@ npm test
 ```
 
 ## Deploy in 2 Minutes
-See [DEPLOY.md](./DEPLOY.md) for 1-click Render / Fly.io deployment and connecting `VITE_OPS_ENDPOINT` to GitHub Pages.
+- **\$0 Forever (Cloudflare Workers + D1 + Email Alerts):** See [cloudflare/DEPLOY_FREE.md](./cloudflare/DEPLOY_FREE.md)
+- **Docker (Render / Fly.io):** See [DEPLOY.md](./DEPLOY.md)
