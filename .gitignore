@@ -1,5 +1,6 @@
 node_modules/
 data/
 .env
+.agy_listener.env
 *.log
 .DS_Store

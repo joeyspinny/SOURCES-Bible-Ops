@@ -340,3 +340,152 @@ export function renderEmailActionResultHtml({ ok, title, message, dashboardUrl, 
 </body>
 </html>`;
 }
+
+/**
+ * Sends a crisp dark-gold "Fixed & Live!" confirmation email via Resend API
+ * when a feedback item is resolved and deployed live.
+ */
+export async function sendResolutionEmailAlert({
+  env = {},
+  baseUrl = '',
+  item,
+  resolutionNote = '',
+  liveUrl = '',
+  commitSha = '',
+}) {
+  const apiKey = env.RESEND_API_KEY;
+  const ownerEmailRaw = env.OWNER_EMAIL;
+  if (!apiKey || !ownerEmailRaw) {
+    return { ok: false, skipped: true, reason: 'RESEND_API_KEY or OWNER_EMAIL not configured' };
+  }
+
+  const recipients = String(ownerEmailRaw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (recipients.length === 0) {
+    return { ok: false, skipped: true, reason: 'OWNER_EMAIL is empty' };
+  }
+
+  const from = String(env.EMAIL_FROM || 'SOURCES Bible Ops <onboarding@resend.dev>').trim();
+  const cleanBase = String(baseUrl || env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
+  const title = item?.title || item?.summary || `Feedback (${item?.category || 'UI'})`;
+  const subject = `[FIXED & LIVE!] ${title}`.slice(0, 140);
+
+  const contextSummary = formatContextSummary(item?.context || {});
+  const transcript = item?.transcript || '';
+  const dashboardUrl = cleanBase ? `${cleanBase}/dashboard` : null;
+  const cleanLiveUrl = String(liveUrl || '').trim();
+  const cleanNote = String(resolutionNote || item?.ownerNote || '').trim();
+  const cleanCommit = String(commitSha || '').trim();
+  const githubIssueUrl = item?.githubIssueUrl || null;
+
+  const html = `<!doctype html>
+<html>
+<body style="margin:0;padding:24px 12px;background:#0b0d12;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <div style="max-width:620px;margin:0 auto;background:#131722;border:1px solid #2b3246;border-radius:14px;overflow:hidden;">
+    <div style="padding:22px 24px;border-bottom:1px solid #262c3d;background:linear-gradient(135deg,#181d2c,#10141f);">
+      <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#d4af68;font-weight:700;">SOURCES BIBLE · FIXED &amp; LIVE</div>
+      <h1 style="margin:8px 0 10px;font-size:20px;line-height:1.3;color:#ffffff;">${escapeHtml(title)}</h1>
+      <span style="display:inline-block;padding:5px 11px;border-radius:999px;background:#14532d;color:#bbf7d0;border:1px solid #22c55e55;font-size:12px;font-weight:700;letter-spacing:0.04em;">&#10003; FIXED &amp; LIVE!</span>
+    </div>
+
+    <div style="padding:20px 24px;">
+      <p style="margin:0 0 14px;font-size:13px;color:#9ca3af;">
+        <strong style="color:#e5e7eb;">App:</strong> ${escapeHtml(item?.app || 'mobile')} &nbsp;&middot;&nbsp;
+        <strong style="color:#e5e7eb;">Category:</strong> ${escapeHtml(item?.category || 'UI')} &nbsp;&middot;&nbsp;
+        <strong style="color:#e5e7eb;">Context:</strong> ${escapeHtml(contextSummary)}
+      </p>
+
+      <div style="background:#0f131d;border:1px solid #2a3346;border-left:3px solid #22c55e;border-radius:10px;padding:14px 16px;margin-bottom:14px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#86efac;font-weight:700;margin-bottom:6px;">What Was Fixed</div>
+        <div style="font-size:14px;line-height:1.55;color:#f9fafb;white-space:pre-wrap;">${escapeHtml(cleanNote || 'Issue fixed, verified, and deployed live.')}</div>
+        ${
+          cleanCommit
+            ? `<div style="margin-top:10px;font-size:12px;color:#9ca3af;">Commit: <code style="color:#d4af68;font-family:ui-monospace,Menlo,monospace;">${escapeHtml(cleanCommit)}</code></div>`
+            : ''
+        }
+      </div>
+
+      ${
+        item?.text || transcript
+          ? `<div style="background:#0f131d;border:1px solid #232a3b;border-radius:10px;padding:14px 16px;margin-bottom:14px;">
+               <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#d4af68;margin-bottom:6px;">Original Feedback</div>
+               ${item?.text ? `<div style="font-size:13px;line-height:1.5;color:#e5e7eb;white-space:pre-wrap;">${escapeHtml(item.text)}</div>` : ''}
+               ${transcript ? `<div style="margin-top:8px;font-size:13px;line-height:1.5;color:#cbd5e1;white-space:pre-wrap;"><strong style="color:#93c5fd;">Voice:</strong> ${escapeHtml(transcript)}</div>` : ''}
+             </div>`
+          : ''
+      }
+
+      <div style="margin-top:18px;">
+        ${
+          cleanLiveUrl
+            ? `<a href="${escapeHtml(cleanLiveUrl)}" style="display:inline-block;padding:12px 18px;border-radius:8px;background:linear-gradient(135deg,#d4af68,#b88c3a);color:#0b0d12;font-size:13px;font-weight:800;text-decoration:none;margin-right:8px;margin-bottom:8px;">Open Fresh Live App &rarr;</a>`
+            : ''
+        }
+        ${
+          dashboardUrl
+            ? `<a href="${escapeHtml(dashboardUrl)}" style="display:inline-block;padding:12px 16px;border-radius:8px;background:#1f2937;color:#f3f4f6;border:1px solid #374151;font-size:13px;font-weight:600;text-decoration:none;margin-right:8px;margin-bottom:8px;">Open Ops Dashboard</a>`
+            : ''
+        }
+        ${
+          githubIssueUrl
+            ? `<a href="${escapeHtml(githubIssueUrl)}" style="display:inline-block;padding:12px 16px;border-radius:8px;background:#1f2937;color:#93c5fd;border:1px solid #374151;font-size:13px;font-weight:600;text-decoration:none;margin-bottom:8px;">View GitHub Issue</a>`
+            : ''
+        }
+      </div>
+
+      <p style="margin:18px 0 0;font-size:11px;color:#6b7280;">Feedback ID: ${escapeHtml(item?.id || '')}</p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const textLines = [
+    `FIXED & LIVE! — SOURCES Bible (${item?.id || ''})`,
+    `Title: ${title}`,
+    `App: ${item?.app || 'mobile'} | Category: ${item?.category || 'UI'} | ${contextSummary}`,
+    '',
+    `What Was Fixed: ${cleanNote || 'Issue fixed, verified, and deployed live.'}`,
+    cleanCommit ? `Commit: ${cleanCommit}` : null,
+    cleanLiveUrl ? `Fresh Live Link: ${cleanLiveUrl}` : null,
+    '',
+    item?.text ? `Original Note: ${item.text}` : null,
+    transcript ? `Voice Transcript: ${transcript}` : null,
+    dashboardUrl ? `Ops Dashboard: ${dashboardUrl}` : null,
+    githubIssueUrl ? `GitHub Issue: ${githubIssueUrl}` : null,
+  ].filter((line) => line !== null);
+
+  const emailPayload = {
+    from,
+    to: recipients,
+    subject,
+    html,
+    text: textLines.join('\n'),
+  };
+
+  const endpoint = String(env.RESEND_API_BASE || 'https://api.resend.com').replace(/\/$/, '') + '/emails';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(emailPayload),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, status: res.status, reason: errText.slice(0, 250) };
+    }
+    const data = await res.json().catch(() => null);
+    return { ok: true, status: res.status, id: data?.id || null };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err).slice(0, 250) };
+  } finally {
+    clearTimeout(timer);
+  }
+}

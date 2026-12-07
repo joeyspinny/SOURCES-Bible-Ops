@@ -8,6 +8,7 @@ import {
   isEmailConfigured,
   renderEmailActionResultHtml,
   sendFeedbackEmailAlert,
+  sendResolutionEmailAlert,
   verifyEmailAction,
 } from '../emailNotifier.mjs';
 import { DASHBOARD_HTML } from './dashboardHtml.mjs';
@@ -591,6 +592,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
           SUM(CASE WHEN status IN ('queued_for_owner', 'triaging') THEN 1 ELSE 0 END) AS pendingOwner,
           SUM(CASE WHEN status = 'auto_acted' THEN 1 ELSE 0 END) AS autoActed,
           SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
+          SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved,
           SUM(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END) AS dismissed
         FROM feedback`
       )
@@ -839,6 +841,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
         pendingOwner: fbCounts?.pendingOwner || 0,
         autoActed: fbCounts?.autoActed || 0,
         approved: fbCounts?.approved || 0,
+        resolved: fbCounts?.resolved || 0,
         dismissed: fbCounts?.dismissed || 0,
       },
     },
@@ -1066,12 +1069,12 @@ Submission metadata:
   throw lastErr || new Error('All Gemini models failed');
 }
 
-async function githubRequest(env, pathSuffix, body) {
+async function githubRequest(env, pathSuffix, body, method = 'POST') {
   const token = env.GITHUB_TOKEN;
   if (!token) return { ok: false, skipped: true, reason: 'GITHUB_TOKEN not configured' };
   const baseUrl = String(env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
   const res = await fetch(`${baseUrl}${pathSuffix}`, {
-    method: 'POST',
+    method,
     headers: {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${token}`,
@@ -1079,7 +1082,7 @@ async function githubRequest(env, pathSuffix, body) {
       'Content-Type': 'application/json',
       'User-Agent': 'sources-bible-ops-cf',
     },
-    body: JSON.stringify(body),
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -1088,6 +1091,29 @@ async function githubRequest(env, pathSuffix, body) {
   if (res.status === 204) return { ok: true, status: 204, data: null };
   const data = await res.json().catch(() => null);
   return { ok: true, status: res.status, data };
+}
+
+async function closeGitHubIssue(env, repo, issueNumber, resolutionNote = '', liveUrl = '', commitSha = '') {
+  if (!env.GITHUB_TOKEN || !repo || !issueNumber) {
+    return { ok: false, skipped: true, reason: 'GitHub issue or token not present' };
+  }
+  const commentParts = ['**Fixed & Live!**'];
+  if (resolutionNote) commentParts.push(`\n**Resolution:** ${resolutionNote}`);
+  if (liveUrl) commentParts.push(`**Live Link:** ${liveUrl}`);
+  if (commitSha) commentParts.push(`**Commit:** \`${commitSha}\``);
+
+  if (resolutionNote || liveUrl || commitSha) {
+    await githubRequest(env, `/repos/${repo}/issues/${issueNumber}/comments`, {
+      body: commentParts.join('\n'),
+    }).catch(() => null);
+  }
+
+  return githubRequest(
+    env,
+    `/repos/${repo}/issues/${issueNumber}`,
+    { state: 'closed' },
+    'PATCH'
+  );
 }
 
 function formatIssueBody(item, triage, publicBaseUrl) {
@@ -1696,6 +1722,67 @@ export default {
         }
         return jsonResponse(request, env, 400, {
           error: "Invalid action; expected 'approve' or 'dismiss'",
+        });
+      }
+
+      // POST /api/feedback/:id/resolve
+      const resolveMatch = pathname.match(/^\/api\/feedback\/([^/]+)\/resolve$/);
+      if (request.method === 'POST' && resolveMatch) {
+        const id = decodeURIComponent(resolveMatch[1]);
+        const existing = await getFeedbackById(db, id);
+        if (!existing) {
+          return jsonResponse(request, env, 404, { error: 'Feedback item not found' });
+        }
+        const body = await readJsonLimited(request, 256 * 1024);
+        const rawNote = body.resolutionNote ?? body.note ?? '';
+        const resolutionNote = String(rawNote).trim().slice(0, 2000);
+        const liveUrl = body.liveUrl ? String(body.liveUrl).trim().slice(0, 500) : '';
+        const commitSha = body.commitSha ? String(body.commitSha).trim().slice(0, 64) : '';
+
+        const now = Date.now();
+        await db
+          .prepare(
+            `UPDATE feedback SET status = 'resolved', owner_note = ?, decided_at = COALESCE(decided_at, ?), updated_at = ? WHERE id = ?`
+          )
+          .bind(resolutionNote || null, now, now, id)
+          .run();
+
+        const updated = await getFeedbackById(db, id);
+
+        if (updated?.githubRepo && updated?.githubIssueNumber && env.GITHUB_TOKEN) {
+          await closeGitHubIssue(
+            env,
+            updated.githubRepo,
+            updated.githubIssueNumber,
+            resolutionNote,
+            liveUrl,
+            commitSha
+          ).catch((err) => {
+            console.warn(`[cf-resolve] GitHub close failed for ${id}:`, err?.message || err);
+          });
+        }
+
+        const emailResult = await sendResolutionEmailAlert({
+          env,
+          baseUrl,
+          item: updated,
+          resolutionNote,
+          liveUrl,
+          commitSha,
+        });
+        if (!emailResult.ok && !emailResult.skipped) {
+          console.warn(`[cf-resolve] email failed for ${id}:`, emailResult.reason);
+        }
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          item: updated,
+          emailAlert: {
+            ok: Boolean(emailResult.ok),
+            skipped: Boolean(emailResult.skipped),
+            id: emailResult.id || null,
+            reason: emailResult.reason || null,
+          },
         });
       }
 

@@ -130,7 +130,7 @@ async function runTests() {
     }
 
     if (url.includes('api.github.com')) {
-      githubCalls.push({ url, body: parsedBody });
+      githubCalls.push({ method: init.method || 'POST', url, body: parsedBody });
       if (url.endsWith('/issues')) {
         return new Response(
           JSON.stringify({
@@ -139,6 +139,18 @@ async function runTests() {
           }),
           { status: 201, headers: { 'Content-Type': 'application/json' } }
         );
+      }
+      if (/\/issues\/\d+\/comments$/.test(url)) {
+        return new Response(JSON.stringify({ id: 9001 }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (/\/issues\/\d+$/.test(url) && (init.method || 'GET').toUpperCase() === 'PATCH') {
+        return new Response(JSON.stringify({ number: 42, state: 'closed' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url.endsWith('/dispatches')) {
         return new Response(null, { status: 204 });
@@ -347,6 +359,67 @@ async function runTests() {
     assert.equal(sentEmails.length, 2);
     assert.ok(sentEmails[1].body.subject.startsWith('[AUTO-ACTED · NO-BRAINER]'));
     assert.ok(!sentEmails[1].body.html.includes('Approve &amp; Act'), 'auto-acted email omits approve button');
+
+    // 5. Resolve item via POST /api/feedback/:id/resolve -> updates status to 'resolved', closes GH issue, sends Fixed & Live email
+    const unauthResolve = await call(`/api/feedback/${nbJson.item.id}/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { resolutionNote: 'Unauthorized attempt' },
+    });
+    assert.equal(unauthResolve.status, 401);
+
+    const resolveRes = await call(`/api/feedback/${nbJson.item.id}/resolve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.ADMIN_SECRET}`,
+      },
+      body: {
+        resolutionNote: 'Fixed Isaiah 53 header typo in FloatingScrollReader.tsx and rebuilt bundle.',
+        liveUrl: 'https://joeyspinny.github.io/SOURCES-Bible-Mobile/',
+        commitSha: 'abc1234',
+      },
+    });
+    assert.equal(resolveRes.status, 200);
+    const resolveJson = await resolveRes.json();
+    assert.equal(resolveJson.ok, true);
+    assert.equal(resolveJson.item.status, 'resolved');
+    assert.equal(
+      resolveJson.item.ownerNote,
+      'Fixed Isaiah 53 header typo in FloatingScrollReader.tsx and rebuilt bundle.'
+    );
+    assert.equal(resolveJson.emailAlert.ok, true);
+
+    assert.equal(sentEmails.length, 3);
+    const fixedEmail = sentEmails[2];
+    assert.ok(fixedEmail.body.subject.startsWith('[FIXED & LIVE!]'));
+    assert.ok(fixedEmail.body.html.includes('FIXED &amp; LIVE!'));
+    assert.ok(fixedEmail.body.html.includes('Fixed Isaiah 53 header typo in FloatingScrollReader.tsx'));
+    assert.ok(fixedEmail.body.html.includes('https://joeyspinny.github.io/SOURCES-Bible-Mobile/'));
+    assert.ok(fixedEmail.body.html.includes('abc1234'));
+    assert.ok(fixedEmail.body.text.includes('FIXED & LIVE!'));
+
+    const patchCloseCall = githubCalls.find(
+      (c) => c.method === 'PATCH' && /\/issues\/42$/.test(c.url)
+    );
+    assert.ok(patchCloseCall, 'resolve should close linked GitHub issue when token is configured');
+    assert.equal(patchCloseCall.body.state, 'closed');
+
+    // Verify listFeedback(status=resolved) and getDashboardStats overview.feedback.resolved
+    const resolvedListRes = await call('/api/feedback?status=resolved', {
+      headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+    });
+    assert.equal(resolvedListRes.status, 200);
+    const resolvedList = await resolvedListRes.json();
+    assert.equal(resolvedList.items.length, 1);
+    assert.equal(resolvedList.items[0].id, nbJson.item.id);
+
+    const finalStatsRes = await call('/api/dashboard/stats', {
+      headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+    });
+    const finalStats = await finalStatsRes.json();
+    assert.equal(finalStats.overview.feedback.resolved, 1);
+    assert.ok(dashHtml.includes('data-status="resolved"'), 'dashboard HTML should include Resolved filter pill');
 
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {

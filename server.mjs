@@ -7,6 +7,7 @@ import { createDatabase } from './db.mjs';
 import {
   isEmailConfigured,
   renderEmailActionResultHtml,
+  sendResolutionEmailAlert,
   verifyEmailAction,
 } from './emailNotifier.mjs';
 import { executeOwnerApproval, triageFeedback } from './triageListener.mjs';
@@ -505,6 +506,101 @@ export function createAppServer({
         }
 
         sendJson(req, res, 400, { error: "Invalid action; expected 'approve' or 'dismiss'" });
+        return;
+      }
+
+      // POST /api/feedback/:id/resolve
+      const resolveMatch = pathname.match(/^\/api\/feedback\/([^/]+)\/resolve$/);
+      if (req.method === 'POST' && resolveMatch) {
+        const id = decodeURIComponent(resolveMatch[1]);
+        const existing = dbStore.getFeedbackById(id);
+        if (!existing) {
+          sendJson(req, res, 404, { error: 'Feedback item not found' });
+          return;
+        }
+        const rawBody = await readRequestBody(req, 256 * 1024);
+        let body;
+        try {
+          body = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          sendJson(req, res, 400, { error: 'Invalid JSON payload' });
+          return;
+        }
+
+        const rawNote = body.resolutionNote ?? body.note ?? '';
+        const resolutionNote = String(rawNote).trim().slice(0, 2000);
+        const liveUrl = body.liveUrl ? String(body.liveUrl).trim().slice(0, 500) : '';
+        const commitSha = body.commitSha ? String(body.commitSha).trim().slice(0, 64) : '';
+
+        const updated = dbStore.decideFeedback(id, {
+          status: 'resolved',
+          ownerNote: resolutionNote || null,
+        });
+
+        if (updated?.githubRepo && updated?.githubIssueNumber && process.env.GITHUB_TOKEN) {
+          const ghBase = String(process.env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
+          const ghHeaders = {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+            'X-GitHub-Api-Version': '2022-11-28',
+            'Content-Type': 'application/json',
+            'User-Agent': 'sources-bible-ops',
+          };
+          const commentParts = ['**Fixed & Live!**'];
+          if (resolutionNote) commentParts.push(`\n**Resolution:** ${resolutionNote}`);
+          if (liveUrl) commentParts.push(`**Live Link:** ${liveUrl}`);
+          if (commitSha) commentParts.push(`**Commit:** \`${commitSha}\``);
+          try {
+            if (resolutionNote || liveUrl || commitSha) {
+              await fetch(
+                `${ghBase}/repos/${updated.githubRepo}/issues/${updated.githubIssueNumber}/comments`,
+                {
+                  method: 'POST',
+                  headers: ghHeaders,
+                  body: JSON.stringify({ body: commentParts.join('\n') }),
+                }
+              );
+            }
+            await fetch(
+              `${ghBase}/repos/${updated.githubRepo}/issues/${updated.githubIssueNumber}`,
+              {
+                method: 'PATCH',
+                headers: ghHeaders,
+                body: JSON.stringify({ state: 'closed' }),
+              }
+            );
+          } catch (err) {
+            console.warn(`[resolve] GitHub close failed for ${id}:`, err?.message || err);
+          }
+        }
+
+        const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+        const publicBaseUrl = (
+          process.env.PUBLIC_BASE_URL || `${proto}://${req.headers.host || 'localhost'}`
+        ).replace(/\/$/, '');
+
+        const emailResult = await sendResolutionEmailAlert({
+          env: process.env,
+          baseUrl: publicBaseUrl,
+          item: updated,
+          resolutionNote,
+          liveUrl,
+          commitSha,
+        });
+        if (!emailResult.ok && !emailResult.skipped) {
+          console.warn(`[resolve] email failed for ${id}:`, emailResult.reason);
+        }
+
+        sendJson(req, res, 200, {
+          ok: true,
+          item: updated,
+          emailAlert: {
+            ok: Boolean(emailResult.ok),
+            skipped: Boolean(emailResult.skipped),
+            id: emailResult.id || null,
+            reason: emailResult.reason || null,
+          },
+        });
         return;
       }
 

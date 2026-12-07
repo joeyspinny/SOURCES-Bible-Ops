@@ -468,6 +468,7 @@
     .badge-nobrainer { background: rgba(79, 209, 165, 0.14); color: var(--emerald); border-color: rgba(79, 209, 165, 0.35); }
     .badge-decision { background: rgba(242, 166, 90, 0.15); color: var(--amber); border-color: rgba(242, 166, 90, 0.4); }
     .badge-approved { background: rgba(94, 200, 229, 0.14); color: var(--cyan); border-color: rgba(94, 200, 229, 0.35); }
+    .badge-resolved { background: rgba(34, 197, 94, 0.16); color: #4ade80; border-color: rgba(34, 197, 94, 0.42); }
     .badge-dismissed { background: rgba(147, 160, 180, 0.12); color: var(--text-muted); border-color: rgba(147, 160, 180, 0.25); }
     .badge-meta { background: rgba(255, 255, 255, 0.05); color: var(--text-muted); border-color: rgba(255, 255, 255, 0.1); }
     .fb-title {
@@ -801,6 +802,7 @@
           <button class="pill-btn active" data-status="queued_for_owner">Needs My Decision</button>
           <button class="pill-btn" data-status="auto_acted">Auto-Acted</button>
           <button class="pill-btn" data-status="approved">Approved</button>
+          <button class="pill-btn" data-status="resolved">Resolved</button>
           <button class="pill-btn" data-status="dismissed">Dismissed</button>
           <button class="pill-btn" data-status="all">All</button>
         </div>
@@ -921,7 +923,7 @@
 
       document.getElementById('kpiPending').textContent = ov.feedback.pendingOwner;
       document.getElementById('kpiAutoActed').textContent = ov.feedback.autoActed;
-      document.getElementById('kpiAutoSub').textContent = `Approved: ${ov.feedback.approved} · Dismissed: ${ov.feedback.dismissed}`;
+      document.getElementById('kpiAutoSub').textContent = `Approved: ${ov.feedback.approved} · Resolved: ${ov.feedback.resolved || 0} · Dismissed: ${ov.feedback.dismissed}`;
     }
 
     function renderBooksHeatmap(stats) {
@@ -1185,6 +1187,9 @@
     }
 
     function statusBadge(item) {
+      if (item.status === 'resolved') {
+        return `<span class="badge badge-resolved">&#10003; Fixed &amp; Live</span>`;
+      }
       if (item.status === 'auto_acted') {
         return `<span class="badge badge-nobrainer">No-Brainer · Auto-Acted</span>`;
       }
@@ -1272,6 +1277,14 @@
                 ${
                   (item.suggestedFiles || []).length
                     ? `<div class="file-chips">${item.suggestedFiles.map((f) => `<span class="file-chip">${esc(f)}</span>`).join('')}</div>`
+                    : ''
+                }
+
+                ${
+                  item.ownerNote
+                    ? `<div class="fb-box" style="${item.status === 'resolved' ? 'border-color: rgba(34, 197, 94, 0.35);' : ''}">
+                        <div><strong style="${item.status === 'resolved' ? 'color:#4ade80;' : ''}">${item.status === 'resolved' ? 'Resolution Note:' : 'Owner Note:'}</strong> ${esc(item.ownerNote)}</div>
+                      </div>`
                     : ''
                 }
 
