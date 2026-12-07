@@ -15,4 +15,4 @@ EMAIL_FROM = "SOURCES Bible Ops <onboarding@resend.dev>"
 [[d1_databases]]
 binding = "DB"
 database_name = "sources-bible-ops-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "7b886262-38a6-468a-ac10-ad1219d8b88e"
