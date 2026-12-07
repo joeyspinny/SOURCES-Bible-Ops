@@ -952,9 +952,11 @@ function runDeterministicTriage(item) {
 }
 
 async function runGeminiTriage(item, { screenshotBase64, screenshotMimeType, audioBase64, audioMimeType }, env) {
-  const model = env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const primaryModel = env.GEMINI_MODEL || 'gemini-3.5-flash';
+  const candidateModels = Array.from(
+    new Set([primaryModel, 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'])
+  );
   const apiBase = String(env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
-  const endpoint = `${apiBase}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
 
   const context = item.context || {};
   const promptText = `You are the autonomous triage engineer for SOURCES Bible (a mobile & web Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, and an animated orientation).
@@ -1001,53 +1003,67 @@ Submission metadata:
     });
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.15,
-          responseMimeType: 'application/json',
-        },
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  let lastErr = null;
+  for (const model of candidateModels) {
+    const endpoint = `${apiBase}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14_000);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            temperature: 0.15,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastErr = new Error(`Gemini ${model} HTTP ${res.status}: ${errText.slice(0, 200)}`);
+        if (res.status === 404 || res.status === 429 || res.status >= 500) {
+          continue;
+        }
+        throw lastErr;
+      }
+      const data = await res.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) {
+        lastErr = new Error(`Empty Gemini response from ${model}`);
+        continue;
+      }
+      const parsed = JSON.parse(rawText);
+
+      const decision = parsed.decision === 'NO_BRAINER' ? 'NO_BRAINER' : 'NEEDS_OWNER_DECISION';
+      const confidence = Math.max(0, Math.min(1, Number(parsed.confidence) || 0.5));
+      const riskLevel = ['low', 'medium', 'high'].includes(parsed.riskLevel)
+        ? parsed.riskLevel
+        : 'medium';
+
+      return {
+        decision,
+        confidence,
+        title: String(parsed.title || 'Feedback Item').slice(0, 120),
+        summary: String(parsed.summary || '').slice(0, 600),
+        transcript: String(parsed.transcript || item.transcript || ''),
+        reasoning: String(parsed.reasoning || '').slice(0, 1000),
+        riskLevel,
+        suggestedFiles: Array.isArray(parsed.suggestedFiles)
+          ? parsed.suggestedFiles.map(String).slice(0, 8)
+          : guessSuggestedFiles(context),
+        actionPlan: String(parsed.actionPlan || '').slice(0, 2000),
+        engine: model,
+      };
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
     }
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) throw new Error('Empty Gemini response');
-    const parsed = JSON.parse(rawText);
-
-    const decision = parsed.decision === 'NO_BRAINER' ? 'NO_BRAINER' : 'NEEDS_OWNER_DECISION';
-    const confidence = Math.max(0, Math.min(1, Number(parsed.confidence) || 0.5));
-    const riskLevel = ['low', 'medium', 'high'].includes(parsed.riskLevel)
-      ? parsed.riskLevel
-      : 'medium';
-
-    return {
-      decision,
-      confidence,
-      title: String(parsed.title || 'Feedback Item').slice(0, 120),
-      summary: String(parsed.summary || '').slice(0, 600),
-      transcript: String(parsed.transcript || item.transcript || ''),
-      reasoning: String(parsed.reasoning || '').slice(0, 1000),
-      riskLevel,
-      suggestedFiles: Array.isArray(parsed.suggestedFiles)
-        ? parsed.suggestedFiles.map(String).slice(0, 8)
-        : guessSuggestedFiles(context),
-      actionPlan: String(parsed.actionPlan || '').slice(0, 2000),
-      engine: model,
-    };
-  } finally {
-    clearTimeout(timer);
   }
+  throw lastErr || new Error('All Gemini models failed');
 }
 
 async function githubRequest(env, pathSuffix, body) {
@@ -1258,7 +1274,17 @@ async function runFeedbackPipeline({
     console.warn(`[cf-email] failed for ${item.id}:`, emailResult.reason);
   }
 
-  return updatedItem;
+  return updatedItem
+    ? {
+        ...updatedItem,
+        emailAlert: {
+          ok: Boolean(emailResult.ok),
+          skipped: Boolean(emailResult.skipped),
+          id: emailResult.id || null,
+          reason: emailResult.reason || null,
+        },
+      }
+    : updatedItem;
 }
 
 async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null) {

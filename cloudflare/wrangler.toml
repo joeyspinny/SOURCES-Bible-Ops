@@ -5,7 +5,7 @@ workers_dev = true
 
 [vars]
 ALLOWED_ORIGINS = "*"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash"
 GITHUB_REPO_MOBILE = "joeyspinny/SOURCES-Bible-Mobile"
 GITHUB_REPO_WEB = "joeyspinny/SOURCES-Bible-Web"
 EMAIL_FROM = "SOURCES Bible Ops <onboarding@resend.dev>"
