@@ -318,9 +318,91 @@ async function runTests() {
       headers: { Authorization: 'Bearer super_secret_ops' },
     });
     assert.equal(authOk.status, 200);
+
+    // 10. Pixel-Box Flagging API (/api/box-flags)
+    const boxCors = await fetch(`${baseUrl}/api/box-flags/bf_test`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://joeyspinny.github.io', 'Access-Control-Request-Method': 'PATCH' },
+    });
+    assert.equal(boxCors.status, 204);
+    assert.ok(boxCors.headers.get('access-control-allow-methods').includes('PATCH'));
+
+    // Invalid out-of-range box should return 400
+    const badBoxRes = await fetch(`${baseUrl}/api/box-flags`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manuscriptId: '1qisa-a',
+        book: 'isaiah',
+        chapter: 53,
+        verse: 11,
+        wordIndex: 3,
+        oldBoxPct: { x: 42.03, y: 61.5, w: 5.35, h: 2.31 },
+        proposedBoxPct: { x: 105, y: 61.0, w: 5.5, h: 2.5 },
+      }),
+    });
+    assert.equal(badBoxRes.status, 400);
+
+    // Valid box flag submission (public, no admin auth needed)
+    const boxPostRes = await fetch(`${baseUrl}/api/box-flags`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manuscriptId: '1qisa-a',
+        book: 'isaiah',
+        chapter: 53,
+        verse: 11,
+        wordIndex: 3,
+        wordText: 'אוֹר',
+        folioImage: '/images/dss/1qisa-a/col_44.jpg',
+        oldBoxPct: { x: 42.03, y: 61.5, w: 5.35, h: 2.31 },
+        proposedBoxPct: { x: 41.3, y: 60.9, w: 5.8, h: 2.6 },
+        affectedCount: 18,
+        note: 'Shifted slightly down-right',
+        app: 'web',
+      }),
+    });
+    assert.equal(boxPostRes.status, 201);
+    const boxPostJson = await boxPostRes.json();
+    assert.equal(boxPostJson.ok, true);
+    assert.equal(boxPostJson.status, 'pending');
+    assert.ok(boxPostJson.id.startsWith('bf_'));
+
+    // GET /api/box-flags requires ADMIN_SECRET when set
+    const unauthBoxes = await fetch(`${baseUrl}/api/box-flags?status=pending`);
+    assert.equal(unauthBoxes.status, 401);
+    const listBoxesRes = await fetch(`${baseUrl}/api/box-flags?status=pending`, {
+      headers: { Authorization: 'Bearer super_secret_ops' },
+    });
+    assert.equal(listBoxesRes.status, 200);
+    const listBoxesJson = await listBoxesRes.json();
+    assert.equal(listBoxesJson.items.length, 1);
+    assert.equal(listBoxesJson.items[0].wordText, 'אוֹר');
+
+    // PATCH /api/box-flags/:id requires ADMIN_SECRET and updates status
+    const unauthPatch = await fetch(`${baseUrl}/api/box-flags/${boxPostJson.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'verified' }),
+    });
+    assert.equal(unauthPatch.status, 401);
+
+    const patchBoxRes = await fetch(`${baseUrl}/api/box-flags/${boxPostJson.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer super_secret_ops',
+      },
+      body: JSON.stringify({ status: 'verified', affectedCount: 22 }),
+    });
+    assert.equal(patchBoxRes.status, 200);
+    const patchBoxJson = await patchBoxRes.json();
+    assert.equal(patchBoxJson.item.status, 'verified');
+    assert.equal(patchBoxJson.item.affectedCount, 22);
+
     delete process.env.ADMIN_SECRET;
 
-    // 10. Health endpoint final check
+    // 11. Health endpoint final check
     const healthRes = await fetch(`${baseUrl}/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
@@ -330,6 +412,7 @@ async function runTests() {
     assert.equal(health.events, 14);
     assert.equal(health.feedbackPending, 0);
     assert.equal(health.feedbackAutoActed, 1);
+    assert.equal(health.boxFlagsPending, 0);
 
     console.log('ALL OPS TESTS PASSED:', JSON.stringify(health));
   } finally {

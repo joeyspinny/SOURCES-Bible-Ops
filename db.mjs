@@ -50,6 +50,47 @@ function clamp01(n) {
   return Math.max(0, Math.min(1, n));
 }
 
+export const BOX_FLAG_STATUSES = new Set([
+  'pending',
+  'batched',
+  'verified',
+  'applied',
+  'rejected',
+]);
+
+export function normalizeBoxPct(raw, label = 'box') {
+  if (!raw || typeof raw !== 'object') {
+    const err = new Error(`${label} must be an object with { x, y, w, h }`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const w = Number(raw.w);
+  const h = Number(raw.h);
+  if (![x, y, w, h].every((v) => Number.isFinite(v))) {
+    const err = new Error(`${label} coordinates { x, y, w, h } must be finite numbers`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (x < 0 || x > 100 || y < 0 || y > 100 || w <= 0 || w > 100 || h <= 0 || h > 100) {
+    const err = new Error(`${label} coordinates must be normalized percentages within 0..100 (w>0, h>0)`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (x + w > 100.05 || y + h > 100.05) {
+    const err = new Error(`${label} exceeds 100% folio bounds (x+w=${(x + w).toFixed(2)}, y+h=${(y + h).toFixed(2)})`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    w: Number(Math.min(w, 100 - x).toFixed(4)),
+    h: Number(Math.min(h, 100 - y).toFixed(4)),
+  };
+}
+
 function clampDuration(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return 0;
   return Math.max(0, Math.min(3_600_000, Math.round(ms)));
@@ -169,6 +210,28 @@ export function createDatabase(dataDir) {
     );
 
     CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS box_flags (
+      id TEXT PRIMARY KEY,
+      manuscript_id TEXT NOT NULL,
+      book TEXT NOT NULL,
+      chapter INTEGER NOT NULL,
+      verse INTEGER NOT NULL,
+      word_index INTEGER NOT NULL,
+      word_text TEXT NOT NULL DEFAULT '',
+      folio_image TEXT NOT NULL DEFAULT '',
+      old_box_json TEXT NOT NULL,
+      proposed_box_json TEXT NOT NULL,
+      affected_count INTEGER NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT '',
+      app TEXT NOT NULL DEFAULT 'web',
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_box_flags_status ON box_flags(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_box_flags_folio ON box_flags(manuscript_id, folio_image, status);
   `);
 
   const upsertUserStmt = db.prepare(`
@@ -241,6 +304,24 @@ export function createDatabase(dataDir) {
   `);
 
   const getFeedbackByIdStmt = db.prepare(`SELECT * FROM feedback WHERE id = ?`);
+
+  const insertBoxFlagStmt = db.prepare(`
+    INSERT INTO box_flags (
+      id, manuscript_id, book, chapter, verse, word_index, word_text, folio_image,
+      old_box_json, proposed_box_json, affected_count, note, app, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const getBoxFlagByIdStmt = db.prepare(`SELECT * FROM box_flags WHERE id = ?`);
+
+  const updateBoxFlagStmt = db.prepare(`
+    UPDATE box_flags SET
+      status = COALESCE(?, status),
+      note = COALESCE(?, note),
+      affected_count = COALESCE(?, affected_count),
+      updated_at = ?
+    WHERE id = ?
+  `);
 
   function ingestTelemetryBatch(payload, userAgent = '') {
     const now = Date.now();
@@ -355,7 +436,10 @@ export function createDatabase(dataDir) {
     const feedbackAutoActed = db
       .prepare(`SELECT COUNT(*) AS c FROM feedback WHERE status = 'auto_acted'`)
       .get().c;
-    return { users, sessions, events, feedbackPending, feedbackAutoActed };
+    const boxFlagsPending = db
+      .prepare(`SELECT COUNT(*) AS c FROM box_flags WHERE status = 'pending'`)
+      .get().c;
+    return { users, sessions, events, feedbackPending, feedbackAutoActed, boxFlagsPending };
   }
 
   function getDashboardStats({ app = 'all', range = 'all' } = {}) {
@@ -842,6 +926,97 @@ export function createDatabase(dataDir) {
     return rows.map(hydrateFeedbackRow);
   }
 
+  function hydrateBoxFlagRow(row) {
+    if (!row) return null;
+    let oldBoxPct = null;
+    let proposedBoxPct = null;
+    try {
+      oldBoxPct = JSON.parse(row.old_box_json);
+    } catch {}
+    try {
+      proposedBoxPct = JSON.parse(row.proposed_box_json);
+    } catch {}
+    return {
+      id: row.id,
+      manuscriptId: row.manuscript_id,
+      book: row.book,
+      chapter: row.chapter,
+      verse: row.verse,
+      wordIndex: row.word_index,
+      wordText: row.word_text,
+      folioImage: row.folio_image,
+      oldBoxPct,
+      proposedBoxPct,
+      affectedCount: row.affected_count,
+      note: row.note,
+      app: row.app,
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function insertBoxFlag(flag) {
+    const now = Date.now();
+    insertBoxFlagStmt.run(
+      flag.id,
+      flag.manuscriptId,
+      flag.book,
+      flag.chapter,
+      flag.verse,
+      flag.wordIndex,
+      flag.wordText || '',
+      flag.folioImage || '',
+      JSON.stringify(flag.oldBoxPct),
+      JSON.stringify(flag.proposedBoxPct),
+      flag.affectedCount ?? 0,
+      flag.note || '',
+      normalizeApp(flag.app || 'web'),
+      'pending',
+      now,
+      now
+    );
+    return getBoxFlagById(flag.id);
+  }
+
+  function getBoxFlagById(id) {
+    return hydrateBoxFlagRow(getBoxFlagByIdStmt.get(id));
+  }
+
+  function listBoxFlags({ status = 'all', manuscriptId = null, limit = 100 } = {}) {
+    const lim = Math.max(1, Math.min(500, Number.parseInt(String(limit), 10) || 100));
+    const clauses = [];
+    const params = [];
+    if (status && status !== 'all') {
+      clauses.push(`status = ?`);
+      params.push(status);
+    }
+    if (manuscriptId) {
+      clauses.push(`manuscript_id = ?`);
+      params.push(manuscriptId);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db
+      .prepare(`SELECT * FROM box_flags ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params, lim);
+    return rows.map(hydrateBoxFlagRow);
+  }
+
+  function updateBoxFlag(id, { status = null, note = null, affectedCount = null } = {}) {
+    const now = Date.now();
+    updateBoxFlagStmt.run(status, note, affectedCount, now, id);
+    return getBoxFlagById(id);
+  }
+
+  function hasRecentBoxFlag(sinceTs, excludeId = null) {
+    const row = excludeId
+      ? db
+          .prepare(`SELECT COUNT(*) AS c FROM box_flags WHERE created_at >= ? AND id != ?`)
+          .get(sinceTs, excludeId)
+      : db.prepare(`SELECT COUNT(*) AS c FROM box_flags WHERE created_at >= ?`).get(sinceTs);
+    return (row?.c || 0) > 0;
+  }
+
   return {
     db,
     uploadsDir,
@@ -853,5 +1028,10 @@ export function createDatabase(dataDir) {
     decideFeedback,
     getFeedbackById,
     listFeedback,
+    insertBoxFlag,
+    getBoxFlagById,
+    listBoxFlags,
+    updateBoxFlag,
+    hasRecentBoxFlag,
   };
 }

@@ -421,6 +421,69 @@ async function runTests() {
     assert.equal(finalStats.overview.feedback.resolved, 1);
     assert.ok(dashHtml.includes('data-status="resolved"'), 'dashboard HTML should include Resolved filter pill');
 
+    // 6. Pixel-Box Flagging API in Cloudflare Worker + D1
+    const boxBadRes = await call('/api/box-flags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        manuscriptId: '1qisa-a',
+        book: 'isaiah',
+        chapter: 53,
+        verse: 11,
+        wordIndex: 3,
+        oldBoxPct: { x: 42.03, y: 61.5, w: 5.35, h: 2.31 },
+        proposedBoxPct: { x: 98, y: 61.5, w: 5.0, h: 2.31 },
+      },
+    });
+    assert.equal(boxBadRes.status, 400);
+
+    const boxPostRes = await call('/api/box-flags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        manuscriptId: '1qisa-a',
+        book: 'isaiah',
+        chapter: 53,
+        verse: 11,
+        wordIndex: 3,
+        wordText: 'אוֹר',
+        folioImage: '/images/dss/1qisa-a/col_44.jpg',
+        oldBoxPct: { x: 42.03, y: 61.5, w: 5.35, h: 2.31 },
+        proposedBoxPct: { x: 41.3, y: 60.9, w: 5.8, h: 2.6 },
+        affectedCount: 16,
+        note: 'Box shifted down-right',
+        app: 'web',
+      },
+    });
+    assert.equal(boxPostRes.status, 201);
+    const boxPostJson = await boxPostRes.json();
+    assert.equal(boxPostJson.ok, true);
+    assert.equal(boxPostJson.status, 'pending');
+
+    const unauthBoxGet = await call('/api/box-flags?status=pending');
+    assert.equal(unauthBoxGet.status, 401);
+
+    const boxGetRes = await call('/api/box-flags?status=pending', {
+      headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+    });
+    assert.equal(boxGetRes.status, 200);
+    const boxGetJson = await boxGetRes.json();
+    assert.equal(boxGetJson.items.length, 1);
+    assert.equal(boxGetJson.items[0].id, boxPostJson.id);
+
+    const boxPatchRes = await call(`/api/box-flags/${boxPostJson.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.ADMIN_SECRET}`,
+      },
+      body: { status: 'applied', affectedCount: 24 },
+    });
+    assert.equal(boxPatchRes.status, 200);
+    const boxPatchJson = await boxPatchRes.json();
+    assert.equal(boxPatchJson.item.status, 'applied');
+    assert.equal(boxPatchJson.item.affectedCount, 24);
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;

@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createDatabase } from './db.mjs';
+import {
+  BOX_FLAG_STATUSES,
+  createDatabase,
+  normalizeBookId,
+  normalizeBoxPct,
+} from './db.mjs';
 import {
   isEmailConfigured,
   renderEmailActionResultHtml,
@@ -126,7 +131,7 @@ function getCorsHeaders(req) {
   }
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -154,6 +159,101 @@ function isAuthorizedAdmin(req, urlObj) {
   const queryToken = urlObj.searchParams.get('token');
   if (queryToken && queryToken === secret) return true;
   return false;
+}
+
+function parseBoxFlagPayload(payload) {
+  if (!payload || typeof payload !== 'object') {
+    const err = new Error('JSON body must be an object');
+    err.statusCode = 400;
+    throw err;
+  }
+  const manuscriptId = String(payload.manuscriptId || '').trim().slice(0, 96);
+  if (!manuscriptId) {
+    const err = new Error('manuscriptId is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const book = normalizeBookId(payload.book || payload.bookId);
+  if (!book) {
+    const err = new Error('book is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const chapter = Number(payload.chapter);
+  const verse = Number(payload.verse);
+  const wordIndex = Number(payload.wordIndex ?? payload.wordIdx);
+  if (!Number.isInteger(chapter) || chapter < 1) {
+    const err = new Error('chapter must be a positive integer');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(verse) || verse < 1) {
+    const err = new Error('verse must be a positive integer');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(wordIndex) || wordIndex < 0) {
+    const err = new Error('wordIndex must be a non-negative integer');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const oldBoxPct = normalizeBoxPct(payload.oldBoxPct ?? payload.oldBox, 'oldBoxPct');
+  const proposedBoxPct = normalizeBoxPct(
+    payload.proposedBoxPct ?? payload.proposedBox,
+    'proposedBoxPct'
+  );
+
+  const affectedRaw = Number(payload.affectedCount ?? 0);
+  const affectedCount =
+    Number.isFinite(affectedRaw) && affectedRaw >= 0 ? Math.round(affectedRaw) : 0;
+
+  return {
+    manuscriptId,
+    book,
+    chapter,
+    verse,
+    wordIndex,
+    wordText: String(payload.wordText ?? payload.orig ?? '').trim().slice(0, 256),
+    folioImage: String(payload.folioImage ?? payload.imagePath ?? '').trim().slice(0, 512),
+    oldBoxPct,
+    proposedBoxPct,
+    affectedCount,
+    note: String(payload.note || '').trim().slice(0, 2000),
+    app: payload.app || 'web',
+  };
+}
+
+async function dispatchBoxFlagBatch(flag) {
+  const token = process.env.GITHUB_TOKEN;
+  const enabled = String(process.env.BOX_FLAG_AUTO_DISPATCH || '').toLowerCase();
+  if (!token || (enabled !== '1' && enabled !== 'true')) {
+    return { ok: false, skipped: true };
+  }
+  const repo = process.env.GITHUB_REPO_BOX_RECHECK || process.env.GITHUB_REPO_OPS || 'joeyspinny/SOURCES-Bible-Ops';
+  const ghBase = String(process.env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
+  const res = await fetch(`${ghBase}/repos/${repo}/dispatches`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+      'User-Agent': 'sources-bible-ops',
+    },
+    body: JSON.stringify({
+      event_type: 'box-flag-recheck',
+      client_payload: {
+        flagId: flag.id,
+        manuscriptId: flag.manuscriptId,
+        book: flag.book,
+        chapter: flag.chapter,
+        verse: flag.verse,
+        folioImage: flag.folioImage,
+      },
+    }),
+  });
+  return { ok: res.ok, status: res.status };
 }
 
 export function createAppServer({
@@ -439,11 +539,47 @@ export function createAppServer({
         return;
       }
 
+      // POST /api/box-flags (public endpoint for Web & Mobile pixel-box flag submissions)
+      if (req.method === 'POST' && pathname === '/api/box-flags') {
+        const rawBody = await readRequestBody(req, 256 * 1024);
+        let payload;
+        try {
+          payload = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          sendJson(req, res, 400, { error: 'Invalid JSON payload' });
+          return;
+        }
+        const parsed = parseBoxFlagPayload(payload);
+        const id = `bf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const created = dbStore.insertBoxFlag({ id, ...parsed });
+
+        const debounceMs = Math.max(
+          0,
+          Number.parseInt(process.env.BOX_FLAG_DEBOUNCE_MS || '900000', 10) || 900_000
+        );
+        let dispatchSent = false;
+        if (!dbStore.hasRecentBoxFlag(Date.now() - debounceMs, id)) {
+          const disp = await dispatchBoxFlagBatch(created).catch(() => ({ ok: false }));
+          dispatchSent = Boolean(disp?.ok);
+        }
+
+        sendJson(req, res, 201, {
+          ok: true,
+          id: created.id,
+          status: created.status,
+          dispatchSent,
+          item: created,
+        });
+        return;
+      }
+
       // Admin-protected routes (open when ADMIN_SECRET is unset)
       if (
         pathname === '/api/dashboard/stats' ||
         pathname === '/api/feedback' ||
-        pathname.startsWith('/api/feedback/')
+        pathname.startsWith('/api/feedback/') ||
+        pathname === '/api/box-flags' ||
+        pathname.startsWith('/api/box-flags/')
       ) {
         if (!isAuthorizedAdmin(req, urlObj)) {
           sendJson(req, res, 401, { error: 'Unauthorized: valid ADMIN_SECRET required' });
@@ -601,6 +737,66 @@ export function createAppServer({
             reason: emailResult.reason || null,
           },
         });
+        return;
+      }
+
+      // GET /api/box-flags?status=pending&manuscriptId=...&limit=100
+      if (req.method === 'GET' && pathname === '/api/box-flags') {
+        const status = urlObj.searchParams.get('status') || 'all';
+        const manuscriptId = urlObj.searchParams.get('manuscriptId') || null;
+        const limit = urlObj.searchParams.get('limit') || '100';
+        const items = dbStore.listBoxFlags({ status, manuscriptId, limit });
+        sendJson(req, res, 200, { ok: true, items });
+        return;
+      }
+
+      // PATCH /api/box-flags/:id
+      const boxFlagMatch = pathname.match(/^\/api\/box-flags\/([^/]+)$/);
+      if (req.method === 'PATCH' && boxFlagMatch) {
+        const id = decodeURIComponent(boxFlagMatch[1]);
+        const existing = dbStore.getBoxFlagById(id);
+        if (!existing) {
+          sendJson(req, res, 404, { error: 'Box flag not found' });
+          return;
+        }
+        const rawBody = await readRequestBody(req, 64 * 1024);
+        let body;
+        try {
+          body = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          sendJson(req, res, 400, { error: 'Invalid JSON payload' });
+          return;
+        }
+        let nextStatus = null;
+        if (body.status !== undefined && body.status !== null) {
+          const s = String(body.status).trim().toLowerCase();
+          if (!BOX_FLAG_STATUSES.has(s)) {
+            sendJson(req, res, 400, {
+              error: `Invalid status; expected one of ${Array.from(BOX_FLAG_STATUSES).join(', ')}`,
+            });
+            return;
+          }
+          nextStatus = s;
+        }
+        const nextNote =
+          body.note !== undefined && body.note !== null
+            ? String(body.note).trim().slice(0, 2000)
+            : null;
+        let nextAffected = null;
+        if (body.affectedCount !== undefined && body.affectedCount !== null) {
+          const n = Number(body.affectedCount);
+          if (!Number.isInteger(n) || n < 0) {
+            sendJson(req, res, 400, { error: 'affectedCount must be a non-negative integer' });
+            return;
+          }
+          nextAffected = n;
+        }
+        const updated = dbStore.updateBoxFlag(id, {
+          status: nextStatus,
+          note: nextNote,
+          affectedCount: nextAffected,
+        });
+        sendJson(req, res, 200, { ok: true, item: updated });
         return;
       }
 
