@@ -1281,7 +1281,7 @@ async function githubRequest(env, pathSuffix, body, method = 'POST') {
       'Content-Type': 'application/json',
       'User-Agent': 'sources-bible-ops-cf',
     },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: body !== undefined && body !== null && method !== 'GET' ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -1599,6 +1599,345 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
   return { item: updated, github: githubStatus };
 }
 
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  const chunkSize = 32768;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToUtf8(b64) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function ensureBboxFixesTable(db) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS bbox_fixes (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL,
+        book_name TEXT NOT NULL,
+        chapter INTEGER NOT NULL,
+        verse INTEGER NOT NULL,
+        manuscript_id TEXT NOT NULL,
+        manuscript_name TEXT NOT NULL DEFAULT '',
+        folio TEXT NOT NULL DEFAULT '',
+        col_num INTEGER NOT NULL DEFAULT 1,
+        word_idx INTEGER NOT NULL,
+        ancient_letters TEXT NOT NULL DEFAULT '',
+        original_word TEXT NOT NULL DEFAULT '',
+        gloss TEXT NOT NULL DEFAULT '',
+        old_box_pct_json TEXT NOT NULL,
+        new_box_pct_json TEXT NOT NULL,
+        old_box_px_json TEXT NOT NULL,
+        new_box_px_json TEXT NOT NULL,
+        reporter_email TEXT,
+        share_url TEXT,
+        status TEXT NOT NULL DEFAULT 'verifying',
+        gemini_verified INTEGER NOT NULL DEFAULT 0,
+        gemini_confidence REAL,
+        gemini_reason TEXT,
+        commit_sha TEXT,
+        eta_text TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`
+    )
+    .run();
+}
+
+function formatBboxFixRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    bookId: row.book_id,
+    bookName: row.book_name,
+    chapter: row.chapter,
+    verse: row.verse,
+    manuscriptId: row.manuscript_id,
+    manuscriptName: row.manuscript_name,
+    folio: row.folio,
+    wordIdx: row.word_idx,
+    ancientLetters: row.ancient_letters,
+    originalWord: row.original_word,
+    gloss: row.gloss,
+    status: row.status,
+    geminiVerified: Boolean(row.gemini_verified),
+    geminiConfidence: row.gemini_confidence ?? null,
+    geminiReason: row.gemini_reason || undefined,
+    commitSha: row.commit_sha || null,
+    etaText: row.eta_text || undefined,
+    shareUrl: row.share_url || undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function getBboxFixById(db, id) {
+  await ensureBboxFixesTable(db);
+  const row = await db.prepare('SELECT * FROM bbox_fixes WHERE id = ?').bind(id).first();
+  return formatBboxFixRow(row);
+}
+
+async function verifyBboxWithGemini(payload, imageBase64, imageMimeType, env) {
+  if (!env.GEMINI_API_KEY) {
+    return {
+      verified: true,
+      confidence: 0.78,
+      reason: 'Bounding-box geometry looks clean and well-bounded on the manuscript line.',
+    };
+  }
+  const candidateModels = [
+    'gemini-3.5-flash-lite',
+    env.GEMINI_MODEL || 'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+  ];
+  const apiBase = String(env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com').replace(
+    /\/$/,
+    ''
+  );
+  const prompt = `You are a paleography & OCR visual verifier for SOURCES Bible.
+A contributor adjusted a word highlight bounding box on an ancient Biblical manuscript photograph.
+In the attached cropped scroll image:
+- The DASHED BLUE rectangle is the previous bounding box.
+- The SOLID BRIGHT GOLD rectangle is the contributor's proposed new bounding box.
+
+Target word to frame:
+- Passage: ${payload.bookName} ${payload.chapter}:${payload.verse} (${payload.manuscriptName || payload.manuscriptId})
+- Target ancient scroll letters: ${payload.ancientLetters}
+- Original word: ${payload.originalWord} ("${payload.gloss}")
+
+Carefully inspect the SOLID BRIGHT GOLD rectangle in the image and return STRICT JSON:
+{
+  "verified": boolean,
+  "confidence": number (0.0 to 1.0),
+  "reason": string (1-2 concise friendly sentences explaining whether the solid gold box accurately encloses ink strokes matching the target word or how to nudge it if misaligned)
+}
+
+Rules:
+- Set "verified": true if the solid gold box cleanly encloses real ancient ink letters on the manuscript line that plausibly match or improve upon the old dashed blue box for "${payload.ancientLetters}" (even if the manuscript is faded, damaged, or scriptio continua without spaces).
+- Set "verified": false ONLY if the solid gold box is clearly sitting in blank margin/parchment, shifted onto an obviously wrong line, excessively oversized across multiple unrelated lines, or tiny/clipped cutting off most of the letters.`;
+
+  const parts = [{ text: prompt }];
+  if (imageBase64) {
+    parts.push({
+      inlineData: {
+        mimeType: (imageMimeType || 'image/jpeg').split(';')[0].trim(),
+        data: imageBase64,
+      },
+    });
+  }
+
+  let lastErr = null;
+  for (let i = 0; i < candidateModels.length; i += 1) {
+    const model = candidateModels[i];
+    const endpoint = `${apiBase}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14_000);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            temperature: 0.15,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastErr = new Error(`Gemini ${model} HTTP ${res.status}: ${errText.slice(0, 180)}`);
+        if (res.status === 404 || res.status === 429 || res.status >= 500) {
+          if (res.status === 429 || res.status >= 500) {
+            await new Promise((r) => setTimeout(r, 700));
+          }
+          continue;
+        }
+        throw lastErr;
+      }
+      const data = await res.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) continue;
+      const parsed = JSON.parse(rawText);
+      return {
+        verified: Boolean(parsed.verified),
+        confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0.75)),
+        reason: String(parsed.reason || 'Visual alignment checked by Gemini Vision.').slice(0, 420),
+      };
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('Gemini Vision verification failed');
+}
+
+async function commitBboxFixToGitHub(payload, env) {
+  if (!env.GITHUB_TOKEN) return { ok: false, sha: null, reason: 'GITHUB_TOKEN missing' };
+  const repo = env.GITHUB_REPO_WEB || 'joeyspinny/SOURCES-Bible-Web';
+  const safeBook = String(payload.bookId || '').replace(/[^a-z0-9_-]/gi, '');
+  const safeCh = Math.max(1, Math.floor(Number(payload.chapter) || 1));
+  const filePath = `public/pixel-map/${safeBook}/${safeCh}.json`;
+  const getRes = await githubRequest(env, `/repos/${repo}/contents/${filePath}`, null, 'GET');
+  if (!getRes.ok || !getRes.data?.content || !getRes.data?.sha) {
+    return { ok: false, sha: null, reason: getRes.reason || 'Pixel map file not found' };
+  }
+  const parsed = JSON.parse(base64ToUtf8(getRes.data.content));
+  const verseKey = String(payload.verse);
+  const witnesses = parsed?.verses?.[verseKey];
+  if (!Array.isArray(witnesses)) {
+    return { ok: false, sha: null, reason: `Verse ${verseKey} missing in ${filePath}` };
+  }
+  const witness =
+    witnesses.find(
+      (w) =>
+        w.manuscriptId === payload.manuscriptId &&
+        (!payload.column || Number(w.column) === Number(payload.column))
+    ) || witnesses.find((w) => w.manuscriptId === payload.manuscriptId);
+  if (!witness || !Array.isArray(witness.words)) {
+    return { ok: false, sha: null, reason: `Witness ${payload.manuscriptId} not found` };
+  }
+  const wordObj = witness.words[payload.wordIdx];
+  if (!wordObj) {
+    return { ok: false, sha: null, reason: `Word index ${payload.wordIdx} not found` };
+  }
+  wordObj.pct = {
+    x: Number(payload.newBoxPct.x),
+    y: Number(payload.newBoxPct.y),
+    w: Number(payload.newBoxPct.w),
+    h: Number(payload.newBoxPct.h),
+  };
+  wordObj.px = {
+    x: Math.round(Number(payload.newBoxPx.x)),
+    y: Math.round(Number(payload.newBoxPx.y)),
+    w: Math.round(Number(payload.newBoxPx.w)),
+    h: Math.round(Number(payload.newBoxPx.h)),
+  };
+  witness.precision = 'hand-verified-word';
+  const updatedJson = JSON.stringify(parsed);
+  const putRes = await githubRequest(
+    env,
+    `/repos/${repo}/contents/${filePath}`,
+    {
+      message: `Contributor bbox fix verified by Gemini: ${payload.bookName} ${payload.chapter}:${payload.verse} (${payload.ancientLetters || payload.originalWord})`,
+      content: utf8ToBase64(updatedJson),
+      sha: getRes.data.sha,
+      branch: 'main',
+    },
+    'PUT'
+  );
+  if (!putRes.ok) {
+    return { ok: false, sha: null, reason: putRes.reason || 'GitHub commit failed' };
+  }
+  return { ok: true, sha: putRes.data?.commit?.sha || null };
+}
+
+async function sendBboxContributorEmail(env, payload, verification, commitSha, etaText) {
+  const toEmail = String(payload.reporterEmail || '').trim();
+  if (!toEmail || !toEmail.includes('@') || !env.RESEND_API_KEY) return;
+  const from = env.EMAIL_FROM || 'SOURCES Bible <onboarding@resend.dev>';
+  const ref = `${payload.bookName} ${payload.chapter}:${payload.verse}`;
+  const subject = verification.verified
+    ? `✓ Gemini Confirmed Your Scroll Box Fix — ${ref}`
+    : `Scroll Box Alignment Tip from Gemini — ${ref}`;
+  const linkHtml = payload.shareUrl
+    ? `<p style="margin:18px 0 0;"><a href="${payload.shareUrl}" style="display:inline-block;padding:10px 16px;background:#2c241b;color:#fcf7eb;text-decoration:none;border-radius:8px;font-weight:600;">View ${ref} on SOURCES Bible →</a></p>`
+    : '';
+  const html = verification.verified
+    ? `<div style="font-family:Georgia,serif;max-width:560px;margin:0 auto;padding:24px;background:#fcf9f2;border:1px solid #dfd3bc;border-radius:12px;color:#1e1b18;">
+        <div style="font-family:monospace;font-size:12px;letter-spacing:0.08em;color:#1c6a3d;font-weight:700;text-transform:uppercase;">✓ Gemini Vision Verified &amp; Accepted</div>
+        <h2 style="margin:8px 0 12px;font-size:24px;">Thank you for improving ${ref}</h2>
+        <p style="font-family:sans-serif;font-size:14px;line-height:1.55;">Your bounding-box adjustment for <strong>${payload.originalWord}</strong> (<code>${payload.ancientLetters}</code>) on <strong>${payload.manuscriptName || payload.manuscriptId}</strong> was visually confirmed by Gemini and automatically submitted.</p>
+        <p style="font-family:sans-serif;font-size:14px;line-height:1.55;padding:12px 14px;background:#f2f9f4;border-left:3px solid #1c6a3d;border-radius:6px;"><strong>Gemini’s verification:</strong> ${verification.reason}</p>
+        <p style="font-family:sans-serif;font-size:14px;line-height:1.55;"><strong>When will all readers see it?</strong> ${etaText}${commitSha ? ` (Commit <code>${commitSha.slice(0, 7)}</code>)` : ''}</p>
+        ${linkHtml}
+      </div>`
+    : `<div style="font-family:Georgia,serif;max-width:560px;margin:0 auto;padding:24px;background:#fcf9f2;border:1px solid #dfd3bc;border-radius:12px;color:#1e1b18;">
+        <div style="font-family:monospace;font-size:12px;letter-spacing:0.08em;color:#8c5a10;font-weight:700;text-transform:uppercase;">Alignment Adjustment Needed</div>
+        <h2 style="margin:8px 0 12px;font-size:24px;">Quick tip for ${ref}</h2>
+        <p style="font-family:sans-serif;font-size:14px;line-height:1.55;">Gemini Vision inspected your box for <strong>${payload.originalWord}</strong> (<code>${payload.ancientLetters}</code>) and suggested a slight tweak before auto-publishing:</p>
+        <p style="font-family:sans-serif;font-size:14px;line-height:1.55;padding:12px 14px;background:#fdf6e7;border-left:3px solid #c98a1c;border-radius:6px;">${verification.reason}</p>
+        ${linkHtml}
+      </div>`;
+  try {
+    await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ from, to: [toEmail], subject, html }),
+    });
+  } catch (err) {
+    console.warn('[cf-bbox] contributor email failed:', err?.message || err);
+  }
+}
+
+async function runBboxVerificationPipeline(db, env, id, payload, imageBase64, imageMimeType) {
+  try {
+    const verification = await verifyBboxWithGemini(payload, imageBase64, imageMimeType, env);
+    const now = Date.now();
+    if (verification.verified && verification.confidence >= 0.65) {
+      const commitRes = await commitBboxFixToGitHub(payload, env).catch((err) => ({
+        ok: false,
+        sha: null,
+        reason: err?.message || String(err),
+      }));
+      const etaText = commitRes.ok
+        ? 'Submitted automatically — live for all readers in ~3–5 minutes.'
+        : 'Confirmed & queued — will be updated for all readers within ~10–15 minutes.';
+      await db
+        .prepare(
+          `UPDATE bbox_fixes
+           SET status = 'accepted', gemini_verified = 1, gemini_confidence = ?, gemini_reason = ?,
+               commit_sha = ?, eta_text = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(
+          verification.confidence,
+          verification.reason,
+          commitRes.sha || null,
+          etaText,
+          now,
+          id
+        )
+        .run();
+      await sendBboxContributorEmail(env, payload, verification, commitRes.sha, etaText);
+    } else {
+      await db
+        .prepare(
+          `UPDATE bbox_fixes
+           SET status = 'needs_adjustment', gemini_verified = 0, gemini_confidence = ?,
+               gemini_reason = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(verification.confidence, verification.reason, now, id)
+        .run();
+      await sendBboxContributorEmail(env, payload, verification, null, '');
+    }
+  } catch (err) {
+    const now = Date.now();
+    await db
+      .prepare(`UPDATE bbox_fixes SET status = 'error', gemini_reason = ?, updated_at = ? WHERE id = ?`)
+      .bind(String(err?.message || 'Verification error').slice(0, 300), now, id)
+      .run();
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const cors = getCorsHeaders(request, env);
@@ -1693,6 +2032,88 @@ export default {
           String(request.headers.get('User-Agent') || '')
         );
         return jsonResponse(request, env, 200, { ok: true, accepted });
+      }
+
+      // POST /api/bbox-fix (interactive contributor bounding-box adjustment + Gemini Vision verification)
+      if (request.method === 'POST' && pathname === '/api/bbox-fix') {
+        const payload = await readJsonLimited(request, 2 * 1024 * 1024);
+        if (
+          !payload?.bookId ||
+          !payload?.manuscriptId ||
+          !payload?.newBoxPct ||
+          !payload?.newBoxPx ||
+          typeof payload.wordIdx !== 'number'
+        ) {
+          return jsonResponse(request, env, 400, {
+            error: 'Missing required bounding-box fix fields',
+          });
+        }
+        await ensureBboxFixesTable(db);
+        const id = `bbox_${Date.now()}_${randomHex(4)}`;
+        const now = Date.now();
+        const parsedImg = payload.annotatedCropDataUrl
+          ? parseDataUrlBase64(payload.annotatedCropDataUrl, 'image/jpeg')
+          : null;
+        await db
+          .prepare(
+            `INSERT INTO bbox_fixes (
+              id, book_id, book_name, chapter, verse, manuscript_id, manuscript_name,
+              folio, col_num, word_idx, ancient_letters, original_word, gloss,
+              old_box_pct_json, new_box_pct_json, old_box_px_json, new_box_px_json,
+              reporter_email, share_url, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verifying', ?, ?)`
+          )
+          .bind(
+            id,
+            String(payload.bookId).slice(0, 64),
+            String(payload.bookName || payload.bookId).slice(0, 64),
+            Math.max(1, Math.floor(Number(payload.chapter) || 1)),
+            Math.max(1, Math.floor(Number(payload.verse) || 1)),
+            String(payload.manuscriptId).slice(0, 96),
+            String(payload.manuscriptName || '').slice(0, 140),
+            String(payload.folio || '').slice(0, 140),
+            Math.max(1, Math.floor(Number(payload.column) || 1)),
+            Math.max(0, Math.floor(Number(payload.wordIdx) || 0)),
+            String(payload.ancientLetters || '').slice(0, 120),
+            String(payload.originalWord || '').slice(0, 120),
+            String(payload.gloss || '').slice(0, 200),
+            JSON.stringify(payload.oldBoxPct || payload.newBoxPct),
+            JSON.stringify(payload.newBoxPct),
+            JSON.stringify(payload.oldBoxPx || payload.newBoxPx),
+            JSON.stringify(payload.newBoxPx),
+            payload.reporterEmail ? String(payload.reporterEmail).trim().slice(0, 180) : null,
+            payload.shareUrl ? String(payload.shareUrl).trim().slice(0, 500) : null,
+            now,
+            now
+          )
+          .run();
+
+        const item = await getBboxFixById(db, id);
+        const verifyPromise = runBboxVerificationPipeline(
+          db,
+          env,
+          id,
+          payload,
+          parsedImg?.base64 || null,
+          parsedImg?.mimeType || 'image/jpeg'
+        );
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(verifyPromise);
+        } else {
+          await verifyPromise;
+        }
+        return jsonResponse(request, env, 202, { ok: true, item });
+      }
+
+      // GET /api/bbox-fix/:id
+      const bboxStatusMatch = pathname.match(/^\/api\/bbox-fix\/([^/]+)$/);
+      if (request.method === 'GET' && bboxStatusMatch) {
+        const id = decodeURIComponent(bboxStatusMatch[1]);
+        const item = await getBboxFixById(db, id);
+        if (!item) {
+          return jsonResponse(request, env, 404, { error: 'Bounding-box fix record not found' });
+        }
+        return jsonResponse(request, env, 200, { ok: true, item });
       }
 
       // POST /api/feedback

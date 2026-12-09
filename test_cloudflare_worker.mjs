@@ -484,6 +484,47 @@ async function runTests() {
     assert.equal(boxPatchJson.item.status, 'applied');
     assert.equal(boxPatchJson.item.affectedCount, 24);
 
+    // 7. Interactive Bounding-Box Fix API (/api/bbox-fix + /api/bbox-fix/:id)
+    const bboxBadRes = await call('/api/bbox-fix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {},
+    });
+    assert.equal(bboxBadRes.status, 400);
+
+    const bboxPostRes = await call('/api/bbox-fix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        bookId: '1-timothy',
+        bookName: '1 Timothy',
+        chapter: 3,
+        verse: 16,
+        manuscriptId: 'codex-sinaiticus',
+        manuscriptName: 'Codex Sinaiticus',
+        folio: 'folio_294v.jpg',
+        column: 1,
+        wordIdx: 0,
+        ancientLetters: 'ΟΣ',
+        originalWord: 'ὅς',
+        gloss: 'who',
+        oldBoxPct: { x: 75, y: 21.94, w: 1.8, h: 1.13 },
+        newBoxPct: { x: 74.5, y: 21.5, w: 2.1, h: 1.3 },
+        oldBoxPx: { x: 750, y: 219, w: 18, h: 11 },
+        newBoxPx: { x: 745, y: 215, w: 21, h: 13 },
+      },
+    });
+    assert.equal(bboxPostRes.status, 202);
+    const bboxPostJson = await bboxPostRes.json();
+    assert.equal(bboxPostJson.ok, true);
+    assert.ok(bboxPostJson.item.id.startsWith('bbox_'));
+
+    const bboxGetRes = await call(`/api/bbox-fix/${bboxPostJson.item.id}`);
+    assert.equal(bboxGetRes.status, 200);
+    const bboxGetJson = await bboxGetRes.json();
+    assert.equal(bboxGetJson.ok, true);
+    assert.equal(bboxGetJson.item.id, bboxPostJson.item.id);
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;

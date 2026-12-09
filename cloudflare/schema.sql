@@ -125,3 +125,35 @@ CREATE TABLE IF NOT EXISTS box_flags (
 CREATE INDEX IF NOT EXISTS idx_box_flags_status ON box_flags(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_box_flags_folio ON box_flags(manuscript_id, folio_image, status);
 
+-- Contributor-submitted interactive pixel-box fixes verified by Gemini Vision
+CREATE TABLE IF NOT EXISTS bbox_fixes (
+  id TEXT PRIMARY KEY,
+  book_id TEXT NOT NULL,
+  book_name TEXT NOT NULL,
+  chapter INTEGER NOT NULL,
+  verse INTEGER NOT NULL,
+  manuscript_id TEXT NOT NULL,
+  manuscript_name TEXT NOT NULL DEFAULT '',
+  folio TEXT NOT NULL DEFAULT '',
+  col_num INTEGER NOT NULL DEFAULT 1,
+  word_idx INTEGER NOT NULL,
+  ancient_letters TEXT NOT NULL DEFAULT '',
+  original_word TEXT NOT NULL DEFAULT '',
+  gloss TEXT NOT NULL DEFAULT '',
+  old_box_pct_json TEXT NOT NULL,
+  new_box_pct_json TEXT NOT NULL,
+  old_box_px_json TEXT NOT NULL,
+  new_box_px_json TEXT NOT NULL,
+  reporter_email TEXT,
+  share_url TEXT,
+  status TEXT NOT NULL DEFAULT 'verifying',
+  gemini_verified INTEGER NOT NULL DEFAULT 0,
+  gemini_confidence REAL,
+  gemini_reason TEXT,
+  commit_sha TEXT,
+  eta_text TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bbox_fixes_created ON bbox_fixes(created_at DESC);
