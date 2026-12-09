@@ -32,14 +32,35 @@ permissions:
 jobs:
   recheck-pixel-boxes:
     runs-on: ubuntu-latest
-    if: ${{ secrets.OPS_URL != '' }}
     steps:
+      - name: Check required configuration
+        id: check_config
+        env:
+          OPS_URL: ${{ secrets.OPS_URL || vars.OPS_URL }}
+          OPS_ADMIN_SECRET: ${{ secrets.OPS_ADMIN_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          if [ -z "$OPS_URL" ] || [ -z "$OPS_ADMIN_SECRET" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping pixel-box re-check: OPS_URL or OPS_ADMIN_SECRET is not configured."
+            exit 0
+          fi
+          if [ "$DRY_RUN" != "true" ] && [ -z "$GEMINI_API_KEY" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping pixel-box re-check: GEMINI_API_KEY secret is not configured."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
       - name: Checkout SOURCES-Bible-Ops
+        if: steps.check_config.outputs.ready == 'true'
         uses: actions/checkout@v4
         with:
           path: ops
 
       - name: Checkout SOURCES-Bible-Web
+        if: steps.check_config.outputs.ready == 'true'
         uses: actions/checkout@v4
         with:
           repository: joeyspinny/SOURCES-Bible-Web
@@ -47,18 +68,21 @@ jobs:
           path: web
 
       - name: Set up Python & Pillow
+        if: steps.check_config.outputs.ready == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install Pillow
+        if: steps.check_config.outputs.ready == 'true'
         run: python -m pip install --no-cache-dir pillow
 
       - name: Run regional pixel-box re-check
+        if: steps.check_config.outputs.ready == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPS_ADMIN_SECRET: ${{ secrets.OPS_ADMIN_SECRET }}
-          OPS_URL: ${{ secrets.OPS_URL }}
+          OPS_URL: ${{ secrets.OPS_URL || vars.OPS_URL }}
           MODE: ${{ inputs.mode || 'auto' }}
           MODEL: ${{ inputs.model || 'gemini-3.5-flash-lite' }}
           MAX_REQUESTS: ${{ inputs.max_requests || '15' }}
@@ -80,6 +104,7 @@ jobs:
             $EXTRA_FLAGS
 
       - name: Check for verified pixel-map patches
+        if: steps.check_config.outputs.ready == 'true'
         id: check_patches
         run: |
           if [ ! -f recheck_output/recheck_report.json ]; then
@@ -95,7 +120,7 @@ jobs:
           fi
 
       - name: Upload verification crops & report artifact
-        if: always()
+        if: always() && steps.check_config.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: box-recheck-report-${{ github.run_id }}
@@ -104,11 +129,15 @@ jobs:
           retention-days: 14
 
       - name: Open Pull Request on SOURCES-Bible-Web
-        if: steps.check_patches.outputs.has_patches == 'true' && inputs.dry_run != true
+        if: steps.check_config.outputs.ready == 'true' && steps.check_patches.outputs.has_patches == 'true' && inputs.dry_run != true
         working-directory: web
         env:
-          GH_TOKEN: ${{ secrets.WEB_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.WEB_REPO_TOKEN }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::Skipping PR creation on SOURCES-Bible-Web: WEB_REPO_TOKEN secret is not configured. Verification report & crops were uploaded as an artifact."
+            exit 0
+          fi
           BRANCH="chore/pixel-box-recheck-$(date -u +%Y%m%d-%H%M%S)"
           git config user.name "sources-bible-bot"
           git config user.email "bot@sourcesbible.org"
