@@ -31,6 +31,15 @@ npm start
 npm test
 ```
 
+## Pixel-Box Regional Re-Check (`POST /api/box-flags` + Gemini Batch)
+- **Flag Submission (`POST /api/box-flags`)**: Accepts `{ manuscriptId, book, chapter, verse, wordIndex, wordText, folioImage, oldBoxPct, proposedBoxPct, affectedCount, note, app }` with normalized `0..100` bounds validation.
+- **Queue & Status (`GET /api/box-flags`, `PATCH /api/box-flags/:id`)**: Token-gated via `ADMIN_SECRET`; supports statuses `pending | batched | verified | applied | rejected`.
+- **Batch Re-Check Script (`scripts/recheck_pixel_box_region.py`)**:
+  - Groups flags by `(manuscriptId, folioImage)` and finds all neighboring words in the affected vertical/column band.
+  - Crops and annotates a high-res Pillow reference PNG (`USER ANCHOR` green + neighboring boxes `#0..#N` amber).
+  - Defaults to `gemini-3.5-flash-lite` (AI Studio Free Tier) with Gemini Batch API (`--mode batch` for ≥2 regions) and paced `generateContent` (`--mode paced --rpm 5 --max-requests-per-run 15`) with exponential backoff.
+
 ## Deploy in 2 Minutes
 - **\$0 Forever (Cloudflare Workers + D1 + Email Alerts):** See [cloudflare/DEPLOY_FREE.md](./cloudflare/DEPLOY_FREE.md)
 - **Docker (Render / Fly.io):** See [DEPLOY.md](./DEPLOY.md)
+

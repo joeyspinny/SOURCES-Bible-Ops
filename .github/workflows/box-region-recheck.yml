@@ -1,0 +1,141 @@
+name: Pixel-Box Regional Re-Check (Quota-Safe Gemini Batch)
+
+on:
+  schedule:
+    # Nightly batched run at 06:17 UTC to stay well within AI Studio free-tier RPD
+    - cron: '17 6 * * *'
+  repository_dispatch:
+    types: [box-flag-recheck]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode (auto | batch | paced)'
+        required: false
+        default: 'auto'
+      model:
+        description: 'Gemini model ID'
+        required: false
+        default: 'gemini-3.5-flash-lite'
+      max_requests:
+        description: 'Max Gemini requests per run'
+        required: false
+        default: '15'
+      dry_run:
+        description: 'Run dry-run without calling Gemini API'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  recheck-pixel-boxes:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.OPS_URL != '' }}
+    steps:
+      - name: Checkout SOURCES-Bible-Ops
+        uses: actions/checkout@v4
+        with:
+          path: ops
+
+      - name: Checkout SOURCES-Bible-Web
+        uses: actions/checkout@v4
+        with:
+          repository: joeyspinny/SOURCES-Bible-Web
+          token: ${{ secrets.WEB_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          path: web
+
+      - name: Set up Python & Pillow
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: python -m pip install --no-cache-dir pillow
+
+      - name: Run regional pixel-box re-check
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPS_ADMIN_SECRET: ${{ secrets.OPS_ADMIN_SECRET }}
+          OPS_URL: ${{ secrets.OPS_URL }}
+          MODE: ${{ inputs.mode || 'auto' }}
+          MODEL: ${{ inputs.model || 'gemini-3.5-flash-lite' }}
+          MAX_REQUESTS: ${{ inputs.max_requests || '15' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          EXTRA_FLAGS="--apply --update-ops"
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_FLAGS="--dry-run"
+          fi
+          python3 ops/scripts/recheck_pixel_box_region.py \
+            --ops-url "$OPS_URL" \
+            --ops-token "$OPS_ADMIN_SECRET" \
+            --pixel-map-dir web/public/pixel-map \
+            --images-dir web/public \
+            --model "$MODEL" \
+            --mode "$MODE" \
+            --max-requests-per-run "$MAX_REQUESTS" \
+            --out-dir recheck_output \
+            $EXTRA_FLAGS
+
+      - name: Check for verified pixel-map patches
+        id: check_patches
+        run: |
+          if [ ! -f recheck_output/recheck_report.json ]; then
+            echo "has_patches=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PATCH_COUNT=$(python3 -c 'import json; d=json.load(open("recheck_output/recheck_report.json")); print(len(d.get("totalPatchedFiles", [])))')
+          echo "patch_count=$PATCH_COUNT" >> "$GITHUB_OUTPUT"
+          if [ "$PATCH_COUNT" -gt 0 ]; then
+            echo "has_patches=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_patches=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload verification crops & report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box-recheck-report-${{ github.run_id }}
+          path: recheck_output/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Open Pull Request on SOURCES-Bible-Web
+        if: steps.check_patches.outputs.has_patches == 'true' && inputs.dry_run != true
+        working-directory: web
+        env:
+          GH_TOKEN: ${{ secrets.WEB_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="chore/pixel-box-recheck-$(date -u +%Y%m%d-%H%M%S)"
+          git config user.name "sources-bible-bot"
+          git config user.email "bot@sourcesbible.org"
+          git checkout -b "$BRANCH"
+          git add public/pixel-map/
+          if git diff --cached --quiet; then
+            echo "No pixel-map diffs to commit."
+            exit 0
+          fi
+          SUMMARY=$(python3 -c '
+          import json
+          r = json.load(open("../recheck_output/recheck_report.json"))
+          lines = [
+            f"Automated regional pixel-box re-check via `{r.get(\"model\")}` (`{r.get(\"mode\")}` mode).",
+            f"- **Flags processed:** {r.get(\"totalFlags\", 0)}",
+            f"- **Folio regions checked:** {r.get(\"totalRegions\", 0)}",
+            f"- **Patched files:** {len(r.get(\"totalPatchedFiles\", []))}",
+            ""
+          ]
+          for reg in r.get("regions", []):
+            lines.append(f"- `{reg[\"manuscriptId\"]}` (`{reg[\"folioImage\"]}`): {reg[\"acceptedChanges\"]}/{reg[\"affectedWordCount\"]} boxes updated, {reg[\"rejectedCount\"]} rejected")
+          print("\n".join(lines))
+          ')
+          git commit -m "fix(pixel-map): regional Gemini box verification (${{ steps.check_patches.outputs.patch_count }} files)"
+          git push -u origin "$BRANCH"
+          gh pr create \
+            --title "fix(pixel-map): regional Gemini box verification" \
+            --body "$SUMMARY" \
+            --base main \
+            --head "$BRANCH"

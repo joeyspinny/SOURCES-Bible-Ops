@@ -101,3 +101,27 @@ CREATE TABLE IF NOT EXISTS media_chunks (
   data_b64 TEXT NOT NULL,
   PRIMARY KEY (filename, chunk_index)
 );
+
+-- User-flagged pixel-box regional re-check queue
+CREATE TABLE IF NOT EXISTS box_flags (
+  id TEXT PRIMARY KEY,
+  manuscript_id TEXT NOT NULL,
+  book TEXT NOT NULL,
+  chapter INTEGER NOT NULL,
+  verse INTEGER NOT NULL,
+  word_index INTEGER NOT NULL,
+  word_text TEXT NOT NULL DEFAULT '',
+  folio_image TEXT NOT NULL DEFAULT '',
+  old_box_json TEXT NOT NULL,
+  proposed_box_json TEXT NOT NULL,
+  affected_count INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  app TEXT NOT NULL DEFAULT 'web',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_box_flags_status ON box_flags(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_box_flags_folio ON box_flags(manuscript_id, folio_image, status);
+

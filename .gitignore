@@ -4,3 +4,7 @@ data/
 .agy_listener.env
 *.log
 .DS_Store
+recheck_output/
+__pycache__/
+*.pyc
+

@@ -179,7 +179,7 @@ function getCorsHeaders(request, env) {
   }
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -359,6 +359,203 @@ async function listFeedback(db, { status = 'all', limit = 100 } = {}) {
   return (res?.results || []).map(hydrateFeedbackRow);
 }
 
+const BOX_FLAG_STATUSES = new Set([
+  'pending',
+  'batched',
+  'verified',
+  'applied',
+  'rejected',
+]);
+
+function normalizeBoxPct(raw, label = 'box') {
+  if (!raw || typeof raw !== 'object') {
+    const err = new Error(`${label} must be an object with { x, y, w, h }`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const w = Number(raw.w);
+  const h = Number(raw.h);
+  if (![x, y, w, h].every((v) => Number.isFinite(v))) {
+    const err = new Error(`${label} coordinates { x, y, w, h } must be finite numbers`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (x < 0 || x > 100 || y < 0 || y > 100 || w <= 0 || w > 100 || h <= 0 || h > 100) {
+    const err = new Error(
+      `${label} coordinates must be normalized percentages within 0..100 (w>0, h>0)`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  if (x + w > 100.05 || y + h > 100.05) {
+    const err = new Error(
+      `${label} exceeds 100% folio bounds (x+w=${(x + w).toFixed(2)}, y+h=${(y + h).toFixed(2)})`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    w: Number(Math.min(w, 100 - x).toFixed(4)),
+    h: Number(Math.min(h, 100 - y).toFixed(4)),
+  };
+}
+
+function parseBoxFlagPayload(payload) {
+  if (!payload || typeof payload !== 'object') {
+    const err = new Error('JSON body must be an object');
+    err.statusCode = 400;
+    throw err;
+  }
+  const manuscriptId = String(payload.manuscriptId || '').trim().slice(0, 96);
+  if (!manuscriptId) {
+    const err = new Error('manuscriptId is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const book = normalizeBookId(payload.book || payload.bookId);
+  if (!book) {
+    const err = new Error('book is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const chapter = Number(payload.chapter);
+  const verse = Number(payload.verse);
+  const wordIndex = Number(payload.wordIndex ?? payload.wordIdx);
+  if (!Number.isInteger(chapter) || chapter < 1) {
+    const err = new Error('chapter must be a positive integer');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(verse) || verse < 1) {
+    const err = new Error('verse must be a positive integer');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(wordIndex) || wordIndex < 0) {
+    const err = new Error('wordIndex must be a non-negative integer');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const oldBoxPct = normalizeBoxPct(payload.oldBoxPct ?? payload.oldBox, 'oldBoxPct');
+  const proposedBoxPct = normalizeBoxPct(
+    payload.proposedBoxPct ?? payload.proposedBox,
+    'proposedBoxPct'
+  );
+
+  const affectedRaw = Number(payload.affectedCount ?? 0);
+  const affectedCount =
+    Number.isFinite(affectedRaw) && affectedRaw >= 0 ? Math.round(affectedRaw) : 0;
+
+  return {
+    manuscriptId,
+    book,
+    chapter,
+    verse,
+    wordIndex,
+    wordText: String(payload.wordText ?? payload.orig ?? '').trim().slice(0, 256),
+    folioImage: String(payload.folioImage ?? payload.imagePath ?? '').trim().slice(0, 512),
+    oldBoxPct,
+    proposedBoxPct,
+    affectedCount,
+    note: String(payload.note || '').trim().slice(0, 2000),
+    app: normalizeApp(payload.app || 'web'),
+  };
+}
+
+function hydrateBoxFlagRow(row) {
+  if (!row) return null;
+  let oldBoxPct = null;
+  let proposedBoxPct = null;
+  try {
+    oldBoxPct = JSON.parse(row.old_box_json);
+  } catch {}
+  try {
+    proposedBoxPct = JSON.parse(row.proposed_box_json);
+  } catch {}
+  return {
+    id: row.id,
+    manuscriptId: row.manuscript_id,
+    book: row.book,
+    chapter: row.chapter,
+    verse: row.verse,
+    wordIndex: row.word_index,
+    wordText: row.word_text,
+    folioImage: row.folio_image,
+    oldBoxPct,
+    proposedBoxPct,
+    affectedCount: row.affected_count,
+    note: row.note,
+    app: row.app,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function getBoxFlagById(db, id) {
+  const row = await db.prepare(`SELECT * FROM box_flags WHERE id = ?`).bind(id).first();
+  return hydrateBoxFlagRow(row);
+}
+
+async function listBoxFlags(db, { status = 'all', manuscriptId = null, limit = 100 } = {}) {
+  const safeLimit = Math.max(1, Math.min(500, Number.parseInt(String(limit), 10) || 100));
+  const clauses = [];
+  const params = [];
+  if (status && status !== 'all') {
+    clauses.push(`status = ?`);
+    params.push(status);
+  }
+  if (manuscriptId) {
+    clauses.push(`manuscript_id = ?`);
+    params.push(manuscriptId);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const res = await db
+    .prepare(`SELECT * FROM box_flags ${where} ORDER BY created_at DESC LIMIT ?`)
+    .bind(...params, safeLimit)
+    .all();
+  return (res?.results || []).map(hydrateBoxFlagRow);
+}
+
+async function hasRecentBoxFlag(db, sinceTs, excludeId = null) {
+  const row = excludeId
+    ? await db
+        .prepare(`SELECT COUNT(*) AS c FROM box_flags WHERE created_at >= ? AND id != ?`)
+        .bind(sinceTs, excludeId)
+        .first()
+    : await db
+        .prepare(`SELECT COUNT(*) AS c FROM box_flags WHERE created_at >= ?`)
+        .bind(sinceTs)
+        .first();
+  return (row?.c || 0) > 0;
+}
+
+async function dispatchBoxFlagBatch(env, flag) {
+  const token = env.GITHUB_TOKEN;
+  const enabled = String(env.BOX_FLAG_AUTO_DISPATCH || '').toLowerCase();
+  if (!token || (enabled !== '1' && enabled !== 'true')) {
+    return { ok: false, skipped: true };
+  }
+  const repo =
+    env.GITHUB_REPO_BOX_RECHECK || env.GITHUB_REPO_OPS || 'joeyspinny/SOURCES-Bible-Ops';
+  return githubRequest(env, `/repos/${repo}/dispatches`, {
+    event_type: 'box-flag-recheck',
+    client_payload: {
+      flagId: flag.id,
+      manuscriptId: flag.manuscriptId,
+      book: flag.book,
+      chapter: flag.chapter,
+      verse: flag.verse,
+      folioImage: flag.folioImage,
+    },
+  });
+}
+
 async function ingestTelemetryBatch(db, payload, userAgent = '') {
   const now = Date.now();
   const app = normalizeApp(payload?.app);
@@ -475,7 +672,7 @@ async function ingestTelemetryBatch(db, payload, userAgent = '') {
 }
 
 async function getHealthStats(db) {
-  const [u, s, e, fp, fa] = await Promise.all([
+  const [u, s, e, fp, fa, bf] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS c FROM users`).first(),
     db.prepare(`SELECT COUNT(*) AS c FROM sessions`).first(),
     db.prepare(`SELECT COUNT(*) AS c FROM events`).first(),
@@ -483,6 +680,7 @@ async function getHealthStats(db) {
       .prepare(`SELECT COUNT(*) AS c FROM feedback WHERE status IN ('queued_for_owner', 'triaging')`)
       .first(),
     db.prepare(`SELECT COUNT(*) AS c FROM feedback WHERE status = 'auto_acted'`).first(),
+    db.prepare(`SELECT COUNT(*) AS c FROM box_flags WHERE status = 'pending'`).first(),
   ]);
   return {
     users: u?.c || 0,
@@ -490,6 +688,7 @@ async function getHealthStats(db) {
     events: e?.c || 0,
     feedbackPending: fp?.c || 0,
     feedbackAutoActed: fa?.c || 0,
+    boxFlagsPending: bf?.c || 0,
   };
 }
 
@@ -1664,11 +1863,66 @@ export default {
         );
       }
 
+      // POST /api/box-flags (public endpoint for Web & Mobile pixel-box flag submissions)
+      if (request.method === 'POST' && pathname === '/api/box-flags') {
+        const payload = await readJsonLimited(request, 256 * 1024);
+        const parsed = parseBoxFlagPayload(payload);
+        const id = `bf_${Date.now()}_${randomHex(4)}`;
+        const now = Date.now();
+        await db
+          .prepare(
+            `INSERT INTO box_flags (
+              id, manuscript_id, book, chapter, verse, word_index, word_text, folio_image,
+              old_box_json, proposed_box_json, affected_count, note, app, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            id,
+            parsed.manuscriptId,
+            parsed.book,
+            parsed.chapter,
+            parsed.verse,
+            parsed.wordIndex,
+            parsed.wordText,
+            parsed.folioImage,
+            JSON.stringify(parsed.oldBoxPct),
+            JSON.stringify(parsed.proposedBoxPct),
+            parsed.affectedCount,
+            parsed.note,
+            parsed.app,
+            'pending',
+            now,
+            now
+          )
+          .run();
+
+        const created = await getBoxFlagById(db, id);
+        const debounceMs = Math.max(
+          0,
+          Number.parseInt(String(env.BOX_FLAG_DEBOUNCE_MS || '900000'), 10) || 900_000
+        );
+        let dispatchSent = false;
+        if (!(await hasRecentBoxFlag(db, now - debounceMs, id))) {
+          const disp = await dispatchBoxFlagBatch(env, created).catch(() => ({ ok: false }));
+          dispatchSent = Boolean(disp?.ok);
+        }
+
+        return jsonResponse(request, env, 201, {
+          ok: true,
+          id: created.id,
+          status: created.status,
+          dispatchSent,
+          item: created,
+        });
+      }
+
       // Admin-protected routes
       if (
         pathname === '/api/dashboard/stats' ||
         pathname === '/api/feedback' ||
-        pathname.startsWith('/api/feedback/')
+        pathname.startsWith('/api/feedback/') ||
+        pathname === '/api/box-flags' ||
+        pathname.startsWith('/api/box-flags/')
       ) {
         if (!isAuthorizedAdmin(request, url, env)) {
           return jsonResponse(request, env, 401, {
@@ -1784,6 +2038,64 @@ export default {
             reason: emailResult.reason || null,
           },
         });
+      }
+
+      // GET /api/box-flags?status=pending&manuscriptId=...&limit=100
+      if (request.method === 'GET' && pathname === '/api/box-flags') {
+        const status = url.searchParams.get('status') || 'all';
+        const manuscriptId = url.searchParams.get('manuscriptId') || null;
+        const limit = url.searchParams.get('limit') || '100';
+        const items = await listBoxFlags(db, { status, manuscriptId, limit });
+        return jsonResponse(request, env, 200, { ok: true, items });
+      }
+
+      // PATCH /api/box-flags/:id
+      const boxFlagMatch = pathname.match(/^\/api\/box-flags\/([^/]+)$/);
+      if (request.method === 'PATCH' && boxFlagMatch) {
+        const id = decodeURIComponent(boxFlagMatch[1]);
+        const existing = await getBoxFlagById(db, id);
+        if (!existing) {
+          return jsonResponse(request, env, 404, { error: 'Box flag not found' });
+        }
+        const body = await readJsonLimited(request, 64 * 1024);
+        let nextStatus = null;
+        if (body.status !== undefined && body.status !== null) {
+          const s = String(body.status).trim().toLowerCase();
+          if (!BOX_FLAG_STATUSES.has(s)) {
+            return jsonResponse(request, env, 400, {
+              error: `Invalid status; expected one of ${Array.from(BOX_FLAG_STATUSES).join(', ')}`,
+            });
+          }
+          nextStatus = s;
+        }
+        const nextNote =
+          body.note !== undefined && body.note !== null
+            ? String(body.note).trim().slice(0, 2000)
+            : null;
+        let nextAffected = null;
+        if (body.affectedCount !== undefined && body.affectedCount !== null) {
+          const n = Number(body.affectedCount);
+          if (!Number.isInteger(n) || n < 0) {
+            return jsonResponse(request, env, 400, {
+              error: 'affectedCount must be a non-negative integer',
+            });
+          }
+          nextAffected = n;
+        }
+        const now = Date.now();
+        await db
+          .prepare(
+            `UPDATE box_flags SET
+              status = COALESCE(?, status),
+              note = COALESCE(?, note),
+              affected_count = COALESCE(?, affected_count),
+              updated_at = ?
+            WHERE id = ?`
+          )
+          .bind(nextStatus, nextNote, nextAffected, now, id)
+          .run();
+        const updated = await getBoxFlagById(db, id);
+        return jsonResponse(request, env, 200, { ok: true, item: updated });
       }
 
       return jsonResponse(request, env, 404, { error: 'Not found' });
