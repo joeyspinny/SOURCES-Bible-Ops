@@ -525,6 +525,195 @@ async function runTests() {
     assert.equal(bboxGetJson.ok, true);
     assert.equal(bboxGetJson.item.id, bboxPostJson.item.id);
 
+    // 8. Daily Run Variation Votes (/api/game-votes + Resend email)
+    const voteCorsRes = await call('/api/game-votes', { method: 'OPTIONS' });
+    assert.equal(voteCorsRes.status, 204);
+    assert.equal(voteCorsRes.headers.get('Access-Control-Allow-Origin'), '*');
+
+    const voteBadRes = await call('/api/game-votes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { choice: 'invalid-mode' },
+    });
+    assert.equal(voteBadRes.status, 400);
+
+    const emailsBeforeDryRun = sentEmails.length;
+    const voteDryRes = await call('/api/game-votes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { choice: 'hybrid-journey', dryRun: true },
+    });
+    assert.equal(voteDryRes.status, 200);
+    const voteDryJson = await voteDryRes.json();
+    assert.equal(voteDryJson.ok, true);
+    assert.equal(voteDryJson.dryRun, true);
+    assert.equal(voteDryJson.emailConfigured, true);
+    assert.equal(sentEmails.length, emailsBeforeDryRun, 'dryRun must not send email');
+
+    const voteEmptyGet = await call('/api/game-votes');
+    assert.equal(voteEmptyGet.status, 200);
+    const voteEmptyJson = await voteEmptyGet.json();
+    assert.equal(voteEmptyJson.total, 0);
+
+    const vote1Res = await call('/api/game-votes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'QA-Browser/1.0' },
+      body: {
+        voterUid: 'tester_joey',
+        voterName: 'Joey',
+        choice: 'hybrid-journey',
+        comment: 'Scroll flight into 2-word graft felt awesome!',
+        modesCompleted: ['scroll-seek', 'hybrid-journey', 'community-witness'],
+        metrics: {
+          'scroll-seek': { score: 820, timeSec: 44 },
+          'hybrid-journey': { score: 940, timeSec: 38 },
+          'community-witness': { consensusPoints: 250, timeSec: 41 },
+        },
+        pageUrl: 'https://joeyspinny.github.io/SOURCES-Bible-Mobile/',
+      },
+    });
+    assert.equal(vote1Res.status, 200);
+    const vote1Json = await vote1Res.json();
+    assert.equal(vote1Json.ok, true);
+    assert.equal(vote1Json.choice, 'hybrid-journey');
+    assert.equal(vote1Json.total, 1);
+    assert.equal(vote1Json.counts['hybrid-journey'], 1);
+    assert.equal(vote1Json.emailSent, true);
+    assert.equal(sentEmails.length, emailsBeforeDryRun + 1);
+
+    const voteEmail = sentEmails[sentEmails.length - 1];
+    assert.equal(
+      voteEmail.body.subject,
+      '[SOURCES Bible Vote] 2. Hybrid Journey — Joey (Total: 1)'
+    );
+    assert.deepEqual(voteEmail.body.to, ['owner@example.com']);
+    assert.ok(voteEmail.body.html.includes('2. Hybrid Journey'));
+    assert.ok(voteEmail.body.html.includes('Scroll flight into 2-word graft felt awesome!'));
+    assert.ok(voteEmail.body.text.includes('Total Votes: 1'));
+
+    // Same voter_uid updates existing vote rather than inflating count, and still emails
+    const vote1UpdateRes = await call('/api/game-votes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        voterUid: 'tester_joey',
+        voterName: 'Joey',
+        choice: 'community-witness',
+        comment: 'Actually Community Witness is my favorite!',
+      },
+    });
+    assert.equal(vote1UpdateRes.status, 200);
+    const vote1UpdateJson = await vote1UpdateRes.json();
+    assert.equal(vote1UpdateJson.updated, true);
+    assert.equal(vote1UpdateJson.voteId, vote1Json.voteId);
+    assert.equal(vote1UpdateJson.total, 1);
+    assert.equal(vote1UpdateJson.counts['hybrid-journey'], 0);
+    assert.equal(vote1UpdateJson.counts['community-witness'], 1);
+    assert.equal(vote1UpdateJson.emailSent, true);
+
+    // Different voter adds a second vote
+    const vote2Res = await call('/api/game-votes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        voterUid: 'tester_sarah',
+        voterName: 'Sarah',
+        choice: 'scroll-seek',
+      },
+    });
+    assert.equal(vote2Res.status, 200);
+    const vote2Json = await vote2Res.json();
+    assert.equal(vote2Json.total, 2);
+    assert.equal(vote2Json.counts['scroll-seek'], 1);
+    assert.equal(vote2Json.counts['community-witness'], 1);
+
+    const voteGetRes = await call('/api/game-votes');
+    assert.equal(voteGetRes.status, 200);
+    assert.equal(voteGetRes.headers.get('Access-Control-Allow-Origin'), '*');
+    const voteGetJson = await voteGetRes.json();
+    assert.equal(voteGetJson.ok, true);
+    assert.equal(voteGetJson.total, 2);
+    assert.equal(voteGetJson.recent.length, 2);
+
+    // 9. Community Witness Consensus (/api/witness-consensus)
+    const witnessCorsRes = await call('/api/witness-consensus', { method: 'OPTIONS' });
+    assert.equal(witnessCorsRes.status, 204);
+    assert.equal(witnessCorsRes.headers.get('Access-Control-Allow-Origin'), '*');
+
+    const witnessSeedGetRes = await call('/api/witness-consensus?itemId=witness-4q7-raqia');
+    assert.equal(witnessSeedGetRes.status, 200);
+    const witnessSeedGetJson = await witnessSeedGetRes.json();
+    assert.equal(witnessSeedGetJson.ok, true);
+    assert.equal(witnessSeedGetJson.itemId, 'witness-4q7-raqia');
+    assert.equal(witnessSeedGetJson.totalWitnesses, 2);
+    assert.equal(witnessSeedGetJson.priorBoxes.length, 2);
+
+    const witnessMatchRes = await call('/api/witness-consensus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        itemId: 'witness-4q7-raqia',
+        voterUid: 'player_1',
+        status: 'placed',
+        box: { x: 42.8, y: 44.2, w: 13.8, h: 6.9 },
+      },
+    });
+    assert.equal(witnessMatchRes.status, 200);
+    const witnessMatchJson = await witnessMatchRes.json();
+    assert.equal(witnessMatchJson.ok, true);
+    assert.equal(witnessMatchJson.consensusReached, true);
+    assert.equal(witnessMatchJson.agreedCount, 3);
+    assert.equal(witnessMatchJson.totalWitnesses, 3);
+    assert.equal(witnessMatchJson.consensusPoints, 150);
+    assert.equal(witnessMatchJson.priorBoxes.length, 2);
+
+    // Unseeded custom item tests pure multi-player IoU agreement
+    const wCustom1 = await call('/api/witness-consensus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        itemId: 'witness-custom-1',
+        voterUid: 'p1',
+        status: 'placed',
+        box: { x: 20, y: 30, w: 12, h: 6 },
+      },
+    });
+    const wCustom1Json = await wCustom1.json();
+    assert.equal(wCustom1Json.consensusReached, false);
+    assert.equal(wCustom1Json.agreedCount, 1);
+    assert.equal(wCustom1Json.totalWitnesses, 1);
+
+    const wCustom2 = await call('/api/witness-consensus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        itemId: 'witness-custom-1',
+        voterUid: 'p2',
+        status: 'placed',
+        box: { x: 21, y: 30.5, w: 12, h: 6 },
+      },
+    });
+    const wCustom2Json = await wCustom2.json();
+    assert.equal(wCustom2Json.consensusReached, true);
+    assert.equal(wCustom2Json.agreedCount, 2);
+    assert.equal(wCustom2Json.totalWitnesses, 2);
+    assert.equal(wCustom2Json.consensusPoints, 100);
+
+    const wCustom3Far = await call('/api/witness-consensus', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        itemId: 'witness-custom-1',
+        voterUid: 'p3',
+        status: 'placed',
+        box: { x: 75, y: 80, w: 10, h: 5 },
+      },
+    });
+    const wCustom3FarJson = await wCustom3Far.json();
+    assert.equal(wCustom3FarJson.consensusReached, false);
+    assert.equal(wCustom3FarJson.agreedCount, 1);
+    assert.equal(wCustom3FarJson.totalWitnesses, 3);
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;

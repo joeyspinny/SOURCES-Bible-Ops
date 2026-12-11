@@ -157,3 +157,35 @@ CREATE TABLE IF NOT EXISTS bbox_fixes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bbox_fixes_created ON bbox_fixes(created_at DESC);
+
+-- Daily Run Variation Votes
+CREATE TABLE IF NOT EXISTS game_votes (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  voter_uid TEXT,
+  voter_name TEXT,
+  choice TEXT NOT NULL,
+  comment TEXT,
+  modes_completed_json TEXT,
+  metrics_json TEXT,
+  page_url TEXT,
+  user_agent TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_game_votes_created ON game_votes(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_game_votes_uid ON game_votes(voter_uid);
+
+-- Variation 3 ("Two or Three Witnesses") community manuscript box marks
+CREATE TABLE IF NOT EXISTS witness_marks (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  voter_uid TEXT,
+  status TEXT NOT NULL,
+  box_json TEXT,
+  agreed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_witness_marks_item ON witness_marks(item_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_witness_marks_item_uid ON witness_marks(item_id, voter_uid);
+

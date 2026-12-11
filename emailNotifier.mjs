@@ -489,3 +489,195 @@ export async function sendResolutionEmailAlert({
     clearTimeout(timer);
   }
 }
+
+export const GAME_CHOICE_LABELS = {
+  'scroll-seek': '1. Classic Scroll Seek',
+  'hybrid-journey': '2. Hybrid Journey',
+  'community-witness': '3. Community Witness',
+};
+
+function formatModesCompletedText(modesCompleted) {
+  if (!modesCompleted) return 'Not specified';
+  if (Array.isArray(modesCompleted)) {
+    if (modesCompleted.length === 0) return 'None recorded';
+    return modesCompleted.map((m) => GAME_CHOICE_LABELS[m] || String(m)).join(', ');
+  }
+  if (typeof modesCompleted === 'object') {
+    const entries = Object.entries(modesCompleted).filter(([, v]) => Boolean(v));
+    if (entries.length === 0) return 'None recorded';
+    return entries
+      .map(([k, v]) => {
+        const label = GAME_CHOICE_LABELS[k] || k;
+        if (v === true) return label;
+        if (typeof v === 'object') {
+          const parts = Object.entries(v)
+            .filter(([, mv]) => mv !== null && mv !== undefined && mv !== '')
+            .map(([mk, mv]) => `${mk}: ${mv}`);
+          return parts.length ? `${label} (${parts.join(', ')})` : label;
+        }
+        return `${label}: ${v}`;
+      })
+      .join(' | ');
+  }
+  return String(modesCompleted);
+}
+
+function formatMetricsRows(metrics) {
+  if (!metrics || typeof metrics !== 'object') return [];
+  const rows = [];
+  for (const [key, val] of Object.entries(metrics)) {
+    if (val === null || val === undefined || val === '') continue;
+    const label = GAME_CHOICE_LABELS[key] || key;
+    if (typeof val === 'object' && !Array.isArray(val)) {
+      const subParts = Object.entries(val)
+        .filter(([, sv]) => sv !== null && sv !== undefined && sv !== '')
+        .map(([sk, sv]) => `${sk}: ${typeof sv === 'object' ? JSON.stringify(sv) : sv}`);
+      if (subParts.length > 0) {
+        rows.push({ label, value: subParts.join(' · ') });
+      }
+    } else {
+      rows.push({ label, value: Array.isArray(val) ? val.join(', ') : String(val) });
+    }
+  }
+  return rows;
+}
+
+/**
+ * Sends an instant Resend email notification when a player votes on a Daily Run variation.
+ */
+export async function sendGameVoteEmailAlert({
+  env = {},
+  vote,
+  counts = {},
+  total = 0,
+}) {
+  const apiKey = env.RESEND_API_KEY;
+  if (!apiKey) {
+    return { ok: false, skipped: true, reason: 'RESEND_API_KEY not configured' };
+  }
+
+  const ownerEmailRaw = env.OWNER_EMAIL || env.ALERT_EMAIL || 'Joeyspin@gmail.com';
+  const recipients = String(ownerEmailRaw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (recipients.length === 0) {
+    return { ok: false, skipped: true, reason: 'No recipient email configured' };
+  }
+
+  const from = String(env.EMAIL_FROM || 'SOURCES Bible Ops <onboarding@resend.dev>').trim();
+  const choiceLabel = GAME_CHOICE_LABELS[vote?.choice] || vote?.choice || 'Unknown';
+  const voterName = String(vote?.voterName || '').trim();
+  const comment = String(vote?.comment || '').trim();
+  const subject = `[SOURCES Bible Vote] ${choiceLabel} — ${voterName || 'Anonymous'} (Total: ${total})`;
+
+  const modesSummary = formatModesCompletedText(vote?.modesCompleted);
+  const metricRows = formatMetricsRows(vote?.metrics);
+  const c1 = Number(counts['scroll-seek'] || 0);
+  const c2 = Number(counts['hybrid-journey'] || 0);
+  const c3 = Number(counts['community-witness'] || 0);
+
+  const metricsHtml =
+    metricRows.length > 0
+      ? `<table style="width:100%;border-collapse:collapse;margin-top:8px;">${metricRows
+          .map(
+            (r) =>
+              `<tr><td style="padding:4px 0;font-size:12px;color:#9ca3af;vertical-align:top;width:36%;">${escapeHtml(r.label)}</td><td style="padding:4px 0;font-size:13px;color:#f3f4f6;">${escapeHtml(r.value)}</td></tr>`
+          )
+          .join('')}</table>`
+      : '<div style="font-size:13px;color:#9ca3af;margin-top:4px;">No extra performance metrics attached.</div>';
+
+  const html = `<!doctype html>
+<html>
+<body style="margin:0;padding:24px 12px;background:#0b0d12;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <div style="max-width:600px;margin:0 auto;background:#131722;border:1px solid #262c3d;border-radius:14px;overflow:hidden;">
+    <div style="padding:20px 24px;border-bottom:1px solid #262c3d;background:linear-gradient(135deg,#181d2c,#11141e);">
+      <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#d4af68;font-weight:700;">SOURCES BIBLE · DAILY GAME VOTE</div>
+      <h1 style="margin:8px 0 8px;font-size:20px;line-height:1.3;color:#ffffff;">Voted Favorite: ${escapeHtml(choiceLabel)}</h1>
+      <div style="font-size:13px;color:#cbd5e1;">
+        <strong style="color:#ffffff;">Voter:</strong> ${escapeHtml(voterName || 'Anonymous')}
+        ${vote?.updated ? ' &nbsp;·&nbsp; <span style="color:#93c5fd;">Updated vote</span>' : ''}
+      </div>
+    </div>
+
+    <div style="padding:20px 24px;">
+      <div style="background:#0f131d;border:1px solid #232a3b;border-radius:10px;padding:14px 16px;margin-bottom:14px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#d4af68;margin-bottom:6px;">Voter Comment</div>
+        <div style="font-size:14px;line-height:1.5;color:#f9fafb;white-space:pre-wrap;">${escapeHtml(comment || '(No comment provided)')}</div>
+      </div>
+
+      <div style="background:#0f131d;border:1px solid #232a3b;border-radius:10px;padding:14px 16px;margin-bottom:14px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#d4af68;margin-bottom:6px;">Modes Completed &amp; Performance Summary</div>
+        <div style="font-size:13px;line-height:1.5;color:#e5e7eb;"><strong style="color:#9ca3af;">Completed:</strong> ${escapeHtml(modesSummary)}</div>
+        ${metricsHtml}
+      </div>
+
+      <div style="background:#0f131d;border:1px solid #2a3346;border-left:3px solid #d4af68;border-radius:10px;padding:14px 16px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#d4af68;margin-bottom:8px;">Live Running Tallies (Total Votes: ${total})</div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <tr><td style="padding:4px 0;color:#e5e7eb;">Classic Scroll Seek</td><td style="padding:4px 0;text-align:right;font-weight:700;color:#ffffff;">${c1}</td></tr>
+          <tr><td style="padding:4px 0;color:#e5e7eb;">Hybrid Journey</td><td style="padding:4px 0;text-align:right;font-weight:700;color:#ffffff;">${c2}</td></tr>
+          <tr><td style="padding:4px 0;color:#e5e7eb;">Community Witness</td><td style="padding:4px 0;text-align:right;font-weight:700;color:#ffffff;">${c3}</td></tr>
+          <tr style="border-top:1px solid #232a3b;"><td style="padding:8px 0 2px;color:#d4af68;font-weight:700;">Total Votes</td><td style="padding:8px 0 2px;text-align:right;color:#d4af68;font-weight:800;">${total}</td></tr>
+        </table>
+      </div>
+
+      ${vote?.pageUrl ? `<p style="margin:14px 0 0;font-size:11px;color:#9ca3af;">Page: ${escapeHtml(vote.pageUrl)}</p>` : ''}
+      <p style="margin:6px 0 0;font-size:11px;color:#6b7280;">Vote ID: ${escapeHtml(vote?.id || '')}</p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const textLines = [
+    `SOURCES BIBLE — DAILY GAME VOTE`,
+    `Voted Favorite: ${choiceLabel}`,
+    `Voter Name: ${voterName || 'Anonymous'}`,
+    `Comment: ${comment || '(None provided)'}`,
+    '',
+    `Modes Completed: ${modesSummary}`,
+    ...metricRows.map((r) => `  - ${r.label}: ${r.value}`),
+    '',
+    `Live Running Tallies:`,
+    `  Classic Scroll Seek: ${c1}`,
+    `  Hybrid Journey: ${c2}`,
+    `  Community Witness: ${c3}`,
+    `  Total Votes: ${total}`,
+    '',
+    vote?.pageUrl ? `Page URL: ${vote.pageUrl}` : null,
+    `Vote ID: ${vote?.id || ''}`,
+  ].filter((line) => line !== null);
+
+  const endpoint =
+    String(env.RESEND_API_BASE || 'https://api.resend.com').replace(/\/$/, '') + '/emails';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6_000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: recipients,
+        subject,
+        html,
+        text: textLines.join('\n'),
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, status: res.status, reason: errText.slice(0, 250) };
+    }
+    const data = await res.json().catch(() => null);
+    return { ok: true, status: res.status, id: data?.id || null };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err).slice(0, 250) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+

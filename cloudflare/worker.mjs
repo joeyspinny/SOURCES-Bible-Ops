@@ -5,9 +5,11 @@ import {
   SUPPORTING_CODICES,
 } from '../catalog.mjs';
 import {
+  GAME_CHOICE_LABELS,
   isEmailConfigured,
   renderEmailActionResultHtml,
   sendFeedbackEmailAlert,
+  sendGameVoteEmailAlert,
   sendResolutionEmailAlert,
   verifyEmailAction,
 } from '../emailNotifier.mjs';
@@ -1938,6 +1940,203 @@ async function runBboxVerificationPipeline(db, env, id, payload, imageBase64, im
   }
 }
 
+const ALLOWED_GAME_CHOICES = new Set([
+  'scroll-seek',
+  'hybrid-journey',
+  'community-witness',
+]);
+
+async function ensureGameVotesTable(db) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS game_votes (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        voter_uid TEXT,
+        voter_name TEXT,
+        choice TEXT NOT NULL,
+        comment TEXT,
+        modes_completed_json TEXT,
+        metrics_json TEXT,
+        page_url TEXT,
+        user_agent TEXT
+      )`
+    )
+    .run();
+}
+
+function safeJsonParse(raw, fallback = null) {
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+async function getGameVotesSummary(db) {
+  const counts = {
+    'scroll-seek': 0,
+    'hybrid-journey': 0,
+    'community-witness': 0,
+  };
+  const [groupedRes, recentRes] = await Promise.all([
+    db.prepare(`SELECT choice, COUNT(*) AS c FROM game_votes GROUP BY choice`).all(),
+    db
+      .prepare(
+        `SELECT id, created_at, voter_name, choice, comment, modes_completed_json, metrics_json, page_url
+         FROM game_votes
+         ORDER BY created_at DESC
+         LIMIT 25`
+      )
+      .all(),
+  ]);
+
+  for (const row of groupedRes?.results || []) {
+    if (ALLOWED_GAME_CHOICES.has(row.choice)) {
+      counts[row.choice] = Number(row.c || 0);
+    }
+  }
+  const total =
+    counts['scroll-seek'] + counts['hybrid-journey'] + counts['community-witness'];
+
+  const recent = (recentRes?.results || []).map((row) => ({
+    id: row.id,
+    createdAt: row.created_at,
+    voterName: row.voter_name || null,
+    choice: row.choice,
+    choiceLabel: GAME_CHOICE_LABELS[row.choice] || row.choice,
+    comment: row.comment || null,
+    modesCompleted: safeJsonParse(row.modes_completed_json, null),
+    metrics: safeJsonParse(row.metrics_json, null),
+    pageUrl: row.page_url || null,
+  }));
+
+  return { total, counts, recent };
+}
+
+const WITNESS_IOU_THRESHOLD = 0.25;
+
+const DEFAULT_WITNESS_SEEDS = {
+  'witness-4q7-raqia': [
+    { status: 'placed', box: { x: 42.5, y: 44.0, w: 14.0, h: 7.0 } },
+    { status: 'placed', box: { x: 43.2, y: 44.6, w: 13.6, h: 6.8 } },
+  ],
+};
+
+async function ensureWitnessMarksTable(db) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS witness_marks (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        voter_uid TEXT,
+        status TEXT NOT NULL,
+        box_json TEXT,
+        agreed INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    .run();
+}
+
+function normalizeWitnessBox(raw) {
+  if (!raw || typeof raw !== 'object') {
+    const err = new Error('box must be an object with { x, y, w, h }');
+    err.statusCode = 400;
+    throw err;
+  }
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const w = Number(raw.w);
+  const h = Number(raw.h);
+  if (![x, y, w, h].every((v) => Number.isFinite(v))) {
+    const err = new Error('box coordinates { x, y, w, h } must be finite numbers');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (x < 0 || x > 100 || y < 0 || y > 100 || w <= 0 || w > 100 || h <= 0 || h > 100) {
+    const err = new Error('box coordinates must be within 0..100 (w > 0, h > 0)');
+    err.statusCode = 400;
+    throw err;
+  }
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    w: Number(w.toFixed(4)),
+    h: Number(h.toFixed(4)),
+  };
+}
+
+function computeBoxIoU(a, b) {
+  if (!a || !b) return 0;
+  const ax1 = Number(a.x);
+  const ay1 = Number(a.y);
+  const ax2 = ax1 + Number(a.w);
+  const ay2 = ay1 + Number(a.h);
+  const bx1 = Number(b.x);
+  const by1 = Number(b.y);
+  const bx2 = bx1 + Number(b.w);
+  const by2 = by1 + Number(b.h);
+  const ix1 = Math.max(ax1, bx1);
+  const iy1 = Math.max(ay1, by1);
+  const ix2 = Math.min(ax2, bx2);
+  const iy2 = Math.min(ay2, by2);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(0, Number(a.w)) * Math.max(0, Number(a.h));
+  const areaB = Math.max(0, Number(b.w)) * Math.max(0, Number(b.h));
+  const union = areaA + areaB - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function witnessMarksAgree(a, b) {
+  if (a.status === 'illegible' && b.status === 'illegible') {
+    return { agree: true, iou: 1 };
+  }
+  if (a.status === 'placed' && b.status === 'placed' && a.box && b.box) {
+    const iou = computeBoxIoU(a.box, b.box);
+    return { agree: iou >= WITNESS_IOU_THRESHOLD, iou };
+  }
+  return { agree: false, iou: 0 };
+}
+
+function formatWitnessRow(row) {
+  return {
+    id: row.id,
+    createdAt: row.created_at,
+    itemId: row.item_id,
+    voterUid: row.voter_uid || null,
+    status: row.status,
+    box: safeJsonParse(row.box_json, null),
+    agreed: Boolean(row.agreed),
+  };
+}
+
+function summarizeWitnessCluster(marks) {
+  if (!Array.isArray(marks) || marks.length === 0) {
+    return { consensusReached: false, agreedCount: 0, totalWitnesses: 0, consensusPoints: 0 };
+  }
+  let maxCluster = 1;
+  for (let i = 0; i < marks.length; i++) {
+    let count = 1;
+    for (let j = 0; j < marks.length; j++) {
+      if (i === j) continue;
+      if (witnessMarksAgree(marks[i], marks[j]).agree) {
+        count += 1;
+      }
+    }
+    if (count > maxCluster) maxCluster = count;
+  }
+  const totalWitnesses = marks.length;
+  const agreedCount = maxCluster;
+  const consensusReached = agreedCount >= 2;
+  const consensusPoints = consensusReached ? (agreedCount >= 3 ? 150 : 100) : 25;
+  return { consensusReached, agreedCount, totalWitnesses, consensusPoints };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const cors = getCorsHeaders(request, env);
@@ -2334,6 +2533,350 @@ export default {
           status: created.status,
           dispatchSent,
           item: created,
+        });
+      }
+
+      // GET /api/game-votes
+      if (request.method === 'GET' && pathname === '/api/game-votes') {
+        await ensureGameVotesTable(db);
+        const summary = await getGameVotesSummary(db);
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          ...summary,
+        });
+      }
+
+      // POST /api/game-votes
+      if (request.method === 'POST' && pathname === '/api/game-votes') {
+        const body = await readJsonLimited(request, 256 * 1024);
+        const choice = String(body?.choice || '').trim();
+        if (!ALLOWED_GAME_CHOICES.has(choice)) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error:
+              "Invalid choice; expected 'scroll-seek', 'hybrid-journey', or 'community-witness'",
+          });
+        }
+
+        if (body?.dryRun === true) {
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            dryRun: true,
+            choice,
+            choiceLabel: GAME_CHOICE_LABELS[choice],
+            emailConfigured: Boolean(env.RESEND_API_KEY),
+          });
+        }
+
+        await ensureGameVotesTable(db);
+
+        const rawUid = body?.voterUid ?? body?.voter_uid ?? body?.anonUserId ?? null;
+        const voterUid = rawUid ? String(rawUid).trim().slice(0, 128) || null : null;
+        const rawName = body?.voterName ?? body?.voter_name ?? body?.name ?? null;
+        const voterName = rawName ? String(rawName).trim().slice(0, 120) || null : null;
+        const rawComment = body?.comment ?? body?.notes ?? body?.feedback ?? null;
+        const comment = rawComment ? String(rawComment).trim().slice(0, 4000) || null : null;
+        const modesCompleted = body?.modesCompleted ?? body?.modes_completed ?? null;
+        const metrics = body?.metrics ?? null;
+        const rawPageUrl =
+          body?.pageUrl ?? body?.page_url ?? request.headers.get('Referer') ?? null;
+        const pageUrl = rawPageUrl ? String(rawPageUrl).trim().slice(0, 500) || null : null;
+        const userAgent =
+          String(body?.userAgent ?? request.headers.get('User-Agent') ?? '')
+            .trim()
+            .slice(0, 300) || null;
+        const createdAt = new Date().toISOString();
+        const modesJson = modesCompleted != null ? JSON.stringify(modesCompleted) : null;
+        const metricsJson = metrics != null ? JSON.stringify(metrics) : null;
+
+        let voteId = null;
+        let updated = false;
+        if (voterUid) {
+          const existing = await db
+            .prepare(`SELECT id FROM game_votes WHERE voter_uid = ? LIMIT 1`)
+            .bind(voterUid)
+            .first();
+          if (existing?.id) {
+            voteId = existing.id;
+            updated = true;
+            await db
+              .prepare(
+                `UPDATE game_votes
+                 SET created_at = ?, voter_name = ?, choice = ?, comment = ?,
+                     modes_completed_json = ?, metrics_json = ?, page_url = ?, user_agent = ?
+                 WHERE id = ?`
+              )
+              .bind(
+                createdAt,
+                voterName,
+                choice,
+                comment,
+                modesJson,
+                metricsJson,
+                pageUrl,
+                userAgent,
+                voteId
+              )
+              .run();
+          }
+        }
+        if (!voteId) {
+          voteId = `vote_${Date.now()}_${randomHex(4)}`;
+          await db
+            .prepare(
+              `INSERT INTO game_votes (
+                id, created_at, voter_uid, voter_name, choice, comment,
+                modes_completed_json, metrics_json, page_url, user_agent
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              voteId,
+              createdAt,
+              voterUid,
+              voterName,
+              choice,
+              comment,
+              modesJson,
+              metricsJson,
+              pageUrl,
+              userAgent
+            )
+            .run();
+        }
+
+        const summary = await getGameVotesSummary(db);
+
+        let emailSent = false;
+        let emailError = undefined;
+        try {
+          const emailRes = await sendGameVoteEmailAlert({
+            env,
+            vote: {
+              id: voteId,
+              choice,
+              voterName,
+              comment,
+              modesCompleted,
+              metrics,
+              pageUrl,
+              updated,
+            },
+            counts: summary.counts,
+            total: summary.total,
+          });
+          emailSent = Boolean(emailRes?.ok);
+          if (!emailSent) {
+            emailError = emailRes?.reason || 'Email delivery skipped or failed';
+          }
+        } catch (err) {
+          emailSent = false;
+          emailError = String(err?.message || err).slice(0, 250);
+        }
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          voteId,
+          updated,
+          choice,
+          choiceLabel: GAME_CHOICE_LABELS[choice],
+          total: summary.total,
+          counts: summary.counts,
+          emailSent,
+          ...(emailSent ? {} : { emailError }),
+        });
+      }
+
+      // GET /api/witness-consensus?itemId=...
+      if (request.method === 'GET' && pathname === '/api/witness-consensus') {
+        await ensureWitnessMarksTable(db);
+        const itemId = String(
+          url.searchParams.get('itemId') || url.searchParams.get('item_id') || ''
+        )
+          .trim()
+          .slice(0, 128);
+        if (!itemId) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'itemId query parameter is required',
+          });
+        }
+        const res = await db
+          .prepare(`SELECT * FROM witness_marks WHERE item_id = ? ORDER BY created_at ASC`)
+          .bind(itemId)
+          .all();
+        let marks = (res?.results || []).map(formatWitnessRow);
+        if (marks.length === 0 && DEFAULT_WITNESS_SEEDS[itemId]) {
+          marks = DEFAULT_WITNESS_SEEDS[itemId].map((seed, idx) => ({
+            id: `seed_${itemId}_${idx + 1}`,
+            createdAt: null,
+            itemId,
+            voterUid: `seed_witness_${idx + 1}`,
+            status: seed.status,
+            box: seed.box,
+            agreed: true,
+          }));
+        }
+        const cluster = summarizeWitnessCluster(marks);
+        const priorBoxes = marks.slice(-20).map((m) => ({
+          id: m.id,
+          status: m.status,
+          box: m.box,
+          agreed: m.agreed,
+          createdAt: m.createdAt,
+        }));
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          itemId,
+          ...cluster,
+          priorBoxes,
+        });
+      }
+
+      // POST /api/witness-consensus
+      if (request.method === 'POST' && pathname === '/api/witness-consensus') {
+        const body = await readJsonLimited(request, 128 * 1024);
+        const itemId = String(body?.itemId ?? body?.item_id ?? '').trim().slice(0, 128);
+        if (!itemId) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'itemId is required',
+          });
+        }
+        const status = String(body?.status || 'placed').trim().toLowerCase();
+        if (status !== 'placed' && status !== 'illegible') {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: "status must be 'placed' or 'illegible'",
+          });
+        }
+        const box = status === 'placed' ? normalizeWitnessBox(body?.box) : null;
+        const rawUid = body?.voterUid ?? body?.voter_uid ?? body?.anonUserId ?? null;
+        const voterUid = rawUid ? String(rawUid).trim().slice(0, 128) || null : null;
+
+        await ensureWitnessMarksTable(db);
+
+        let existingRes = await db
+          .prepare(`SELECT * FROM witness_marks WHERE item_id = ? ORDER BY created_at ASC`)
+          .bind(itemId)
+          .all();
+        let existingMarks = (existingRes?.results || []).map(formatWitnessRow);
+
+        if (existingMarks.length === 0) {
+          const seedInput = Array.isArray(body?.seedBoxes)
+            ? body.seedBoxes
+            : Array.isArray(body?.baselineBoxes)
+              ? body.baselineBoxes
+              : DEFAULT_WITNESS_SEEDS[itemId] || null;
+
+          if (Array.isArray(seedInput) && seedInput.length > 0) {
+            const seedSlice = seedInput.slice(0, 4);
+            const nowMs = Date.now();
+            const seedStmts = [];
+            for (let i = 0; i < seedSlice.length; i++) {
+              const entry = seedSlice[i];
+              const seedStatus =
+                String(entry?.status || 'placed').toLowerCase() === 'illegible'
+                  ? 'illegible'
+                  : 'placed';
+              const seedBox =
+                seedStatus === 'placed'
+                  ? normalizeWitnessBox(entry?.box ? entry.box : entry)
+                  : null;
+              const seedId = `seed_${nowMs}_${i}_${randomHex(3)}`;
+              const seedTs = new Date(nowMs - (seedSlice.length - i) * 60_000).toISOString();
+              seedStmts.push(
+                db
+                  .prepare(
+                    `INSERT INTO witness_marks (id, created_at, item_id, voter_uid, status, box_json, agreed)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)`
+                  )
+                  .bind(
+                    seedId,
+                    seedTs,
+                    itemId,
+                    `seed_witness_${i + 1}`,
+                    seedStatus,
+                    seedBox ? JSON.stringify(seedBox) : null,
+                    1
+                  )
+              );
+            }
+            if (seedStmts.length > 0) {
+              await db.batch(seedStmts);
+              existingRes = await db
+                .prepare(`SELECT * FROM witness_marks WHERE item_id = ? ORDER BY created_at ASC`)
+                .bind(itemId)
+                .all();
+              existingMarks = (existingRes?.results || []).map(formatWitnessRow);
+            }
+          }
+        }
+
+        const otherMarks = voterUid
+          ? existingMarks.filter((m) => m.voterUid !== voterUid)
+          : existingMarks;
+
+        let priorAgreeCount = 0;
+        let bestIoU = 0;
+        for (const other of otherMarks) {
+          const res = witnessMarksAgree({ status, box }, other);
+          if (res.iou > bestIoU) bestIoU = res.iou;
+          if (res.agree) priorAgreeCount += 1;
+        }
+
+        const agreedFlag = priorAgreeCount >= 1 ? 1 : 0;
+        const createdAt = new Date().toISOString();
+        const boxJson = box ? JSON.stringify(box) : null;
+        const existingOwn = voterUid
+          ? existingMarks.find((m) => m.voterUid === voterUid)
+          : null;
+
+        let markId;
+        if (existingOwn?.id) {
+          markId = existingOwn.id;
+          await db
+            .prepare(
+              `UPDATE witness_marks
+               SET created_at = ?, status = ?, box_json = ?, agreed = ?
+               WHERE id = ?`
+            )
+            .bind(createdAt, status, boxJson, agreedFlag, markId)
+            .run();
+        } else {
+          markId = `wm_${Date.now()}_${randomHex(4)}`;
+          await db
+            .prepare(
+              `INSERT INTO witness_marks (id, created_at, item_id, voter_uid, status, box_json, agreed)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(markId, createdAt, itemId, voterUid, status, boxJson, agreedFlag)
+            .run();
+        }
+
+        const totalWitnesses = otherMarks.length + 1;
+        const agreedCount = priorAgreeCount >= 1 ? priorAgreeCount + 1 : 1;
+        const consensusReached = agreedCount >= 2;
+        const consensusPoints = consensusReached ? (agreedCount >= 3 ? 150 : 100) : 25;
+        const priorBoxes = otherMarks.slice(-20).map((m) => ({
+          id: m.id,
+          status: m.status,
+          box: m.box,
+          agreed: m.agreed,
+          createdAt: m.createdAt,
+        }));
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          itemId,
+          markId,
+          status,
+          box,
+          consensusReached,
+          agreedCount,
+          totalWitnesses,
+          consensusPoints,
+          bestIoU: Number(bestIoU.toFixed(3)),
+          priorBoxes,
         });
       }
 
