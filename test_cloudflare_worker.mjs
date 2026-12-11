@@ -1040,6 +1040,133 @@ async function runTests() {
     const onDemandLookup = await call(`/api/validations/word?key=${encodeURIComponent(onDemandKey)}`);
     const onDemandLookupJson = await onDemandLookup.json();
     assert.equal(onDemandLookupJson.item.origWord, 'θεὸν');
+    assert.equal(onDemandLookupJson.item.flagged, false);
+    assert.equal(onDemandLookupJson.item.userVerdict, null);
+    assert.equal(onDemandLookupJson.item.userProposedBoxPct, null);
+
+    // 10b. Explicit 'down' verdict, toggling ('yes' <-> 'down' <-> 'fix'), & GET /api/validations/word?voterUid=...
+    const uKeyDown = sampleUnvalidated[4].wordKey;
+    const downRes = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKeyDown, verdict: 'down', voterUid: 'thumb_user_1', source: 'web_viewer' },
+    });
+    assert.equal(downRes.status, 200);
+    const downJson = await downRes.json();
+    assert.equal(downJson.status, 'pending_consensus');
+    assert.equal(downJson.yesVotes, 0);
+    assert.equal(downJson.noVotes, 1);
+    assert.equal(downJson.flagged, true);
+    assert.equal(downJson.userVerdict, 'down');
+    assert.equal(downJson.userProposedBoxPct, null);
+    assert.equal(downJson.xpEarned, 10);
+    assert.equal(downJson.promoted, false);
+
+    // Lookup with matching voterUid vs another voterUid
+    const downLookup1 = await (
+      await call(`/api/validations/word?key=${encodeURIComponent(uKeyDown)}&voterUid=thumb_user_1`)
+    ).json();
+    assert.equal(downLookup1.item.flagged, true);
+    assert.equal(downLookup1.item.userVerdict, 'down');
+    assert.equal(downLookup1.item.userProposedBoxPct, null);
+
+    const downLookupOther = await (
+      await call(`/api/validations/word?key=${encodeURIComponent(uKeyDown)}&voterUid=other_user`)
+    ).json();
+    assert.equal(downLookupOther.item.flagged, true);
+    assert.equal(downLookupOther.item.userVerdict, null);
+    assert.equal(downLookupOther.item.userProposedBoxPct, null);
+
+    // Toggle 'down' -> 'fix' for same voter_uid
+    const toggleFixRes = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        wordKey: uKeyDown,
+        verdict: 'fix',
+        proposedBoxPct: { x: 33.5, y: 41.2, w: 7.4, h: 2.8 },
+        voterUid: 'thumb_user_1',
+        source: 'mobile_viewer',
+      },
+    });
+    assert.equal(toggleFixRes.status, 200);
+    const toggleFixJson = await toggleFixRes.json();
+    assert.equal(toggleFixJson.status, 'pending_consensus');
+    assert.equal(toggleFixJson.yesVotes, 0);
+    assert.equal(toggleFixJson.noVotes, 1);
+    assert.equal(toggleFixJson.flagged, true);
+    assert.equal(toggleFixJson.userVerdict, 'fix');
+    assert.deepEqual(toggleFixJson.userProposedBoxPct, { x: 33.5, y: 41.2, w: 7.4, h: 2.8 });
+    assert.equal(toggleFixJson.xpEarned, 25);
+
+    const fixLookup = await (
+      await call(
+        `/api/validations/word?book=${sampleUnvalidated[4].bookId}&chapter=${sampleUnvalidated[4].chapter}&verse=${sampleUnvalidated[4].verse}&voterUid=thumb_user_1`
+      )
+    ).json();
+    assert.equal(fixLookup.items.length, 1);
+    assert.equal(fixLookup.items[0].flagged, true);
+    assert.equal(fixLookup.items[0].userVerdict, 'fix');
+    assert.deepEqual(fixLookup.items[0].userProposedBoxPct, { x: 33.5, y: 41.2, w: 7.4, h: 2.8 });
+
+    // Toggle 'fix' -> 'yes' clears noVotes/proposals and unflags
+    const toggleYesRes = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKeyDown, verdict: 'yes', voterUid: 'thumb_user_1', source: 'web_viewer' },
+    });
+    assert.equal(toggleYesRes.status, 200);
+    const toggleYesJson = await toggleYesRes.json();
+    assert.equal(toggleYesJson.status, 'pending_consensus');
+    assert.equal(toggleYesJson.yesVotes, 1);
+    assert.equal(toggleYesJson.noVotes, 0);
+    assert.equal(toggleYesJson.flagged, false);
+    assert.equal(toggleYesJson.userVerdict, 'yes');
+    assert.equal(toggleYesJson.userProposedBoxPct, null);
+    assert.equal(toggleYesJson.proposals.length, 0);
+    assert.equal(toggleYesJson.xpEarned, 15);
+
+    // Toggle 'yes' -> 'down' again, then verify second user 'yes' cannot auto-promote while flagged
+    await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKeyDown, verdict: 'down', voterUid: 'thumb_user_1', source: 'web_viewer' },
+    });
+    const secondYesBlocked = await (
+      await call('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { wordKey: uKeyDown, verdict: 'yes', voterUid: 'thumb_user_2', source: 'web_viewer' },
+      })
+    ).json();
+    assert.equal(secondYesBlocked.status, 'pending_consensus');
+    assert.equal(secondYesBlocked.yesVotes, 1);
+    assert.equal(secondYesBlocked.noVotes, 1);
+    assert.equal(secondYesBlocked.flagged, true);
+
+    // Regular user 'down' on a super_user validated row keeps status='validated' while recording vote
+    const suValidatedKey = sampleValidated[0].wordKey;
+    const downOnSuRes = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: suValidatedKey, verdict: 'down', voterUid: 'thumb_user_1', source: 'mobile_viewer' },
+    });
+    assert.equal(downOnSuRes.status, 200);
+    const downOnSuJson = await downOnSuRes.json();
+    assert.equal(downOnSuJson.status, 'validated');
+    assert.equal(downOnSuJson.validatedBy, 'super_user');
+    assert.equal(downOnSuJson.noVotes, 1);
+    assert.equal(downOnSuJson.flagged, false);
+    assert.equal(downOnSuJson.userVerdict, 'down');
+    assert.equal(downOnSuJson.xpEarned, 10);
+
+    const suLookup = await (
+      await call(`/api/validations/word?key=${encodeURIComponent(suValidatedKey)}&voterUid=thumb_user_1`)
+    ).json();
+    assert.equal(suLookup.item.status, 'validated');
+    assert.equal(suLookup.item.flagged, false);
+    assert.equal(suLookup.item.userVerdict, 'down');
+    assert.equal(suLookup.item.noVotes, 1);
 
     // 11. Human-only gating edge cases: 0 words, <4 words, and 12 single-manuscript words
     const db2 = createMockD1();

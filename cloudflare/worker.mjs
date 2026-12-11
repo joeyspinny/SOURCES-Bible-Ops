@@ -2147,9 +2147,10 @@ const WORD_VALIDATION_STATUSES = new Set([
   'validated',
   'rejected',
 ]);
-const WORD_VALIDATION_VERDICTS = new Set(['yes', 'fix', 'damaged', 'reject']);
+const WORD_VALIDATION_VERDICTS = new Set(['yes', 'down', 'fix', 'damaged', 'reject']);
 const WORD_VALIDATION_SOURCES = new Set([
   'mobile_viewer',
+  'web_viewer',
   'bonus_sprint',
   'superuser_studio',
 ]);
@@ -2201,6 +2202,13 @@ function hydrateWordValidationRow(row) {
   if (!row) return null;
   const aiBoxPct = safeJsonParse(row.ai_box_pct_json, null);
   const validatedBoxPct = safeJsonParse(row.validated_box_pct_json, null);
+  const yesVotes = Number(row.yes_votes || 0);
+  const noVotes = Number(row.no_votes || 0);
+  const damagedVotes = Number(row.damaged_votes || 0);
+  const isHumanValidated =
+    row.status === 'validated' &&
+    (row.validated_by === 'super_user' || row.validated_by === 'community_consensus');
+  const flagged = Boolean(noVotes > 0 && !isHumanValidated);
   return {
     wordKey: row.word_key,
     manuscriptId: row.manuscript_id,
@@ -2228,9 +2236,10 @@ function hydrateWordValidationRow(row) {
     validatedBoxPct,
     effectiveBoxPct: validatedBoxPct || aiBoxPct,
     status: row.status,
-    yesVotes: Number(row.yes_votes || 0),
-    noVotes: Number(row.no_votes || 0),
-    damagedVotes: Number(row.damaged_votes || 0),
+    yesVotes,
+    noVotes,
+    damagedVotes,
+    flagged,
     proposals: safeJsonParse(row.proposals_json, []),
     validatedBy: row.validated_by || null,
     validatedAt: row.validated_at ? Number(row.validated_at) : null,
@@ -3479,13 +3488,18 @@ export default {
         });
       }
 
-      // GET /api/validations/word?key=... OR ?book=...&chapter=...&verse=...&manuscript=...
+      // GET /api/validations/word?key=... OR ?book=...&chapter=...&verse=...&manuscript=...&voterUid=...
       if (request.method === 'GET' && pathname === '/api/validations/word') {
         const key = String(url.searchParams.get('key') || '').trim();
         const bookRaw = String(url.searchParams.get('book') || '').trim();
         const chRaw = url.searchParams.get('chapter');
         const vRaw = url.searchParams.get('verse');
         const msRaw = String(url.searchParams.get('manuscript') || '').trim();
+        const voterUid = String(
+          url.searchParams.get('voterUid') || url.searchParams.get('voter_uid') || ''
+        )
+          .trim()
+          .slice(0, 128);
 
         let res;
         if (key) {
@@ -3525,7 +3539,39 @@ export default {
           });
         }
 
-        const items = (res?.results || []).map(hydrateWordValidationRow);
+        const rawItems = (res?.results || []).map(hydrateWordValidationRow);
+        const userVotesByKey = new Map();
+        if (voterUid && rawItems.length > 0) {
+          const wordKeys = rawItems.map((it) => it.wordKey);
+          const CHUNK = 80;
+          for (let i = 0; i < wordKeys.length; i += CHUNK) {
+            const slice = wordKeys.slice(i, i + CHUNK);
+            const placeholders = slice.map(() => '?').join(', ');
+            const votesRes = await db
+              .prepare(
+                `SELECT word_key, verdict, proposed_box_pct_json
+                 FROM word_validation_votes
+                 WHERE voter_uid = ? AND word_key IN (${placeholders})`
+              )
+              .bind(voterUid, ...slice)
+              .all();
+            for (const v of votesRes?.results || []) {
+              userVotesByKey.set(v.word_key, {
+                userVerdict: v.verdict || null,
+                userProposedBoxPct: safeJsonParse(v.proposed_box_pct_json, null),
+              });
+            }
+          }
+        }
+
+        const items = rawItems.map((it) => {
+          const uv = userVotesByKey.get(it.wordKey);
+          return {
+            ...it,
+            userVerdict: uv ? uv.userVerdict : null,
+            userProposedBoxPct: uv ? uv.userProposedBoxPct : null,
+          };
+        });
         return jsonResponse(request, env, 200, {
           ok: true,
           items,
@@ -3684,8 +3730,11 @@ export default {
         let damagedVotes = 0;
         const proposals = [];
         for (const v of allVotesRes?.results || []) {
-          if (v.verdict === 'yes') yesVotes += 1;
-          else if (v.verdict === 'fix') {
+          if (v.verdict === 'yes') {
+            yesVotes += 1;
+          } else if (v.verdict === 'down') {
+            noVotes += 1;
+          } else if (v.verdict === 'fix') {
             noVotes += 1;
             const parsedBox = safeJsonParse(v.proposed_box_pct_json, null);
             if (parsedBox) {
@@ -3725,6 +3774,12 @@ export default {
             nextValidatedAt = now;
             promoted = row.status !== 'validated';
             xpEarned = 25;
+          } else if (verdict === 'down') {
+            nextStatus = 'pending_consensus';
+            nextValidatedBox = null;
+            nextValidatedBy = null;
+            nextValidatedAt = null;
+            xpEarned = 10;
           } else {
             nextStatus = 'rejected';
             nextValidatedBy = 'super_user';
@@ -3744,6 +3799,11 @@ export default {
               } else {
                 nextStatus = 'pending_consensus';
               }
+            }
+          } else if (verdict === 'down') {
+            xpEarned = 10;
+            if (row.status !== 'validated' && row.status !== 'rejected') {
+              nextStatus = 'pending_consensus';
             }
           } else if (verdict === 'fix') {
             xpEarned = 25;
@@ -3794,6 +3854,10 @@ export default {
           .run();
 
         const poolStats = await getValidationPoolStats(db);
+        const isHumanValidated =
+          nextStatus === 'validated' &&
+          (nextValidatedBy === 'super_user' || nextValidatedBy === 'community_consensus');
+        const flagged = Boolean(noVotes > 0 && !isHumanValidated);
 
         return jsonResponse(request, env, 200, {
           ok: true,
@@ -3802,6 +3866,9 @@ export default {
           yesVotes,
           noVotes,
           damagedVotes,
+          flagged,
+          userVerdict: verdict,
+          userProposedBoxPct: proposedBoxPct || null,
           proposals,
           validatedBoxPct: nextValidatedBox,
           validatedBy: nextValidatedBy,
