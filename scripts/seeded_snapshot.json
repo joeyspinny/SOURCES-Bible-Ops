@@ -1,12 +1,13 @@
 {
-  "generatedAt": "2026-12-11T20:37:09.149Z",
+  "generatedAt": "2026-12-11T21:37:22.932Z",
   "stats": {
-    "validatedCount": 32,
-    "unvalidatedSnapshotCount": 40,
+    "validatedCount": 0,
+    "unvalidatedSnapshotCount": 72,
     "totalSeededCount": 192,
-    "daysReady": 8
+    "daysReady": 0
   },
-  "validated": [
+  "validated": [],
+  "unvalidated": [
     {
       "wordKey": "ketef-hinnom:numbers:6:24:0",
       "manuscriptId": "ketef-hinnom",
@@ -36,25 +37,20 @@
         "w": 30,
         "h": 7
       },
-      "validatedBoxPct": {
-        "x": 38,
-        "y": 33,
-        "w": 30,
-        "h": 7
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 38,
         "y": 33,
         "w": 30,
         "h": 7
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428903
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "ketef-hinnom:numbers:6:24:1",
@@ -85,25 +81,20 @@
         "w": 25,
         "h": 6
       },
-      "validatedBoxPct": {
-        "x": 40,
-        "y": 40,
-        "w": 25,
-        "h": 6
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 40,
         "y": 40,
         "w": 25,
         "h": 6
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428903
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "ketef-hinnom:numbers:6:26:0",
@@ -134,25 +125,20 @@
         "w": 28,
         "h": 11
       },
-      "validatedBoxPct": {
-        "x": 38,
-        "y": 82,
-        "w": 28,
-        "h": 11
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 38,
         "y": 82,
         "w": 28,
         "h": 11
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428904
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "11qps-a:psalms:145:1:1",
@@ -183,25 +169,20 @@
         "w": 4.5,
         "h": 5.58
       },
-      "validatedBoxPct": {
-        "x": 46.5,
-        "y": 48.5,
-        "w": 4.5,
-        "h": 5.58
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 46.5,
         "y": 48.5,
         "w": 4.5,
         "h": 5.58
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428909
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "4qgen-g:genesis:1:1:0",
@@ -232,25 +213,20 @@
         "w": 37,
         "h": 6.5
       },
-      "validatedBoxPct": {
-        "x": 6,
-        "y": 21,
-        "w": 37,
-        "h": 6.5
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 6,
         "y": 21,
         "w": 37,
         "h": 6.5
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428913
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "p66:john:1:1:1",
@@ -281,25 +257,20 @@
         "w": 17,
         "h": 23.89
       },
-      "validatedBoxPct": {
-        "x": 17.99,
-        "y": 45.13,
-        "w": 17,
-        "h": 23.89
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 17.99,
         "y": 45.13,
         "w": 17,
         "h": 23.89
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428924
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "p46:colossians:1:1:0",
@@ -330,25 +301,20 @@
         "w": 35,
         "h": 10.99
       },
-      "validatedBoxPct": {
-        "x": 51,
-        "y": 71.99,
-        "w": 35,
-        "h": 10.99
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 51,
         "y": 71.99,
         "w": 35,
         "h": 10.99
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428932
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "aleppo-codex:deuteronomy:33:1:0",
@@ -379,25 +345,20 @@
         "w": 21.99,
         "h": 8.5
       },
-      "validatedBoxPct": {
-        "x": 64.03,
-        "y": 28,
-        "w": 21.99,
-        "h": 8.5
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 64.03,
         "y": 28,
         "w": 21.99,
         "h": 8.5
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428935
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:53:5:9",
@@ -421,32 +382,27 @@
       "gloss": "it was healed",
       "fullVerseEn": "But He was pierced for our transgressions, He was crushed for our iniquities; the punishment that brought us peace was upon Him, and by His stripes we are healed.",
       "englishPhrase": "we are healed",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 19.54,
         "y": 36.44,
         "w": 10.17,
         "h": 2.38
       },
-      "validatedBoxPct": {
-        "x": 19.54,
-        "y": 36.44,
-        "w": 10.17,
-        "h": 2.38
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 19.54,
         "y": 36.44,
         "w": 10.17,
         "h": 2.38
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428938
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:53:5:1",
@@ -470,32 +426,27 @@
       "gloss": "[was] pierced",
       "fullVerseEn": "But He was pierced for our transgressions, He was crushed for our iniquities; the punishment that brought us peace was upon Him, and by His stripes we are healed.",
       "englishPhrase": "pierced",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 21.69,
         "y": 33.44,
         "w": 7.1,
         "h": 2.38
       },
-      "validatedBoxPct": {
-        "x": 21.69,
-        "y": 33.44,
-        "w": 7.1,
-        "h": 2.38
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 21.69,
         "y": 33.44,
         "w": 7.1,
         "h": 2.38
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428938
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:53:11:3",
@@ -519,32 +470,27 @@
       "gloss": "light",
       "fullVerseEn": "After the anguish of His soul, He will see the light of life and be satisfied. By His knowledge My righteous Servant will justify many, and He will bear their iniquities.",
       "englishPhrase": "light",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 42.03,
         "y": 61.5,
         "w": 5.35,
         "h": 2.31
       },
-      "validatedBoxPct": {
-        "x": 42.03,
-        "y": 61.5,
-        "w": 5.35,
-        "h": 2.31
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 42.03,
         "y": 61.5,
         "w": 5.35,
         "h": 2.31
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428938
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:9:2:2",
@@ -568,32 +514,27 @@
       "gloss": "in the darkness",
       "fullVerseEn": "The people walking in darkness have seen a great light; on those living in the land of the shadow of death, a light has dawned.",
       "englishPhrase": "in darkness",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 8.9,
         "y": 51.88,
         "w": 7.59,
         "h": 2.25
       },
-      "validatedBoxPct": {
-        "x": 8.9,
-        "y": 51.88,
-        "w": 7.59,
-        "h": 2.25
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 8.9,
         "y": 51.88,
         "w": 7.59,
         "h": 2.25
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428943
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:40:3:2",
@@ -617,32 +558,27 @@
       "gloss": "in the wilderness",
       "fullVerseEn": "A voice of one calling: “Prepare the way for the LORD in the wilderness; make a straight highway for our God in the desert.",
       "englishPhrase": "in the wilderness",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 47.34,
         "y": 10.81,
         "w": 7.85,
         "h": 2.38
       },
-      "validatedBoxPct": {
-        "x": 47.34,
-        "y": 10.81,
-        "w": 7.85,
-        "h": 2.38
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 47.34,
         "y": 10.81,
         "w": 7.85,
         "h": 2.38
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428949
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:40:8:4",
@@ -666,32 +602,27 @@
       "gloss": "and [the] word of",
       "fullVerseEn": "The grass withers and the flowers fall, but the word of our God stands forever.”",
       "englishPhrase": "the word",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 49.47,
         "y": 24.31,
         "w": 10.9,
         "h": 2.38
       },
-      "validatedBoxPct": {
-        "x": 49.47,
-        "y": 24.31,
-        "w": 10.9,
-        "h": 2.38
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 49.47,
         "y": 24.31,
         "w": 10.9,
         "h": 2.38
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428949
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:40:31:6",
@@ -715,32 +646,27 @@
       "gloss": "like (the) eagles",
       "fullVerseEn": "But those who wait upon the LORD will renew their strength; they will mount up with wings like eagles; they will run and not grow weary, they will walk and not faint.",
       "englishPhrase": "like eagles",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 4.13,
         "y": 11.38,
         "w": 17.78,
         "h": 2.38
       },
-      "validatedBoxPct": {
-        "x": 4.13,
-        "y": 11.38,
-        "w": 17.78,
-        "h": 2.38
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 4.13,
         "y": 11.38,
         "w": 17.78,
         "h": 2.38
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428949
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "1qisa-a:isaiah:9:6:1",
@@ -764,32 +690,27 @@
       "gloss": "a child",
       "fullVerseEn": "For unto us a child is born, unto us a son is given, and the government will be upon His shoulders. And He will be called Wonderful Counselor, Mighty God, Everlasting Father, Prince of Peace.",
       "englishPhrase": "a child",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 63.61,
         "y": 62.25,
         "w": 2.49,
         "h": 2.38
       },
-      "validatedBoxPct": {
-        "x": 63.61,
-        "y": 62.25,
-        "w": 2.49,
-        "h": 2.38
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 63.61,
         "y": 62.25,
         "w": 2.49,
         "h": 2.38
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428949
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "leningrad-codex:genesis:1:1:0",
@@ -813,32 +734,27 @@
       "gloss": "in beginning",
       "fullVerseEn": "In the beginning God created the heavens and the earth.",
       "englishPhrase": "In the beginning",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 74.55,
         "y": 18.73,
         "w": 6.7,
         "h": 2.28
       },
-      "validatedBoxPct": {
-        "x": 74.55,
-        "y": 18.73,
-        "w": 6.7,
-        "h": 2.28
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 74.55,
         "y": 18.73,
         "w": 6.7,
         "h": 2.28
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428949
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "leningrad-codex:genesis:1:3:3",
@@ -862,32 +778,27 @@
       "gloss": "light",
       "fullVerseEn": "And God said, “Let there be light,” and there was light.",
       "englishPhrase": "light",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 77.27,
         "y": 32.21,
         "w": 3.86,
         "h": 2.08
       },
-      "validatedBoxPct": {
-        "x": 77.27,
-        "y": 32.21,
-        "w": 3.86,
-        "h": 2.08
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 77.27,
         "y": 32.21,
         "w": 3.86,
         "h": 2.08
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428949
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "leningrad-codex:deuteronomy:6:4:0",
@@ -911,32 +822,27 @@
       "gloss": "hear",
       "fullVerseEn": "Hear, O Israel: The LORD our God, the LORD is One.",
       "englishPhrase": "Hear",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 54.89,
         "y": 16.63,
         "w": 4.66,
         "h": 2.44
       },
-      "validatedBoxPct": {
-        "x": 54.89,
-        "y": 16.63,
-        "w": 4.66,
-        "h": 2.44
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 54.89,
         "y": 16.63,
         "w": 4.66,
         "h": 2.44
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428950
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "leningrad-codex:psalms:23:1:3",
@@ -960,32 +866,27 @@
       "gloss": "[is] shepherd my",
       "fullVerseEn": "A Psalm of David. The LORD is my shepherd; I shall not want.",
       "englishPhrase": "my shepherd",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 31.14,
         "y": 39.81,
         "w": 8.75,
         "h": 2.09
       },
-      "validatedBoxPct": {
-        "x": 31.14,
-        "y": 39.81,
-        "w": 8.75,
-        "h": 2.09
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 31.14,
         "y": 39.81,
         "w": 8.75,
         "h": 2.09
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428951
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "leningrad-codex:psalms:23:4:3",
@@ -1009,32 +910,27 @@
       "gloss": "in a valley of",
       "fullVerseEn": "Even though I walk through the valley of the shadow of death, I will fear no evil, for You are with me; Your rod and Your staff, they comfort me.",
       "englishPhrase": "valley",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 31.59,
         "y": 46.81,
         "w": 2.5,
         "h": 1.99
       },
-      "validatedBoxPct": {
-        "x": 31.59,
-        "y": 46.81,
-        "w": 2.5,
-        "h": 1.99
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 31.59,
         "y": 46.81,
         "w": 2.5,
         "h": 1.99
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428951
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-vaticanus:matthew:2:1:3",
@@ -1058,32 +954,27 @@
       "gloss": "having been born",
       "fullVerseEn": "After Jesus was born in Bethlehem in Judea, during the time of King Herod, Magi from the east arrived in Jerusalem,",
       "englishPhrase": "was born",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 26.3,
         "y": 43.4,
         "w": 11.2,
         "h": 1.33
       },
-      "validatedBoxPct": {
-        "x": 26.3,
-        "y": 43.4,
-        "w": 11.2,
-        "h": 1.33
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 26.3,
         "y": 43.4,
         "w": 11.2,
         "h": 1.33
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428956
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-vaticanus:matthew:5:3:0",
@@ -1107,32 +998,27 @@
       "gloss": "Blessed [are]",
       "fullVerseEn": "“Blessed are the poor in spirit, for theirs is the kingdom of heaven.",
       "englishPhrase": "Blessed are",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 15,
         "y": 29.92,
         "w": 7.7,
         "h": 1.32
       },
-      "validatedBoxPct": {
-        "x": 15,
-        "y": 29.92,
-        "w": 7.7,
-        "h": 1.32
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 15,
         "y": 29.92,
         "w": 7.7,
         "h": 1.32
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428969
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-vaticanus:john:1:1:4",
@@ -1156,32 +1042,27 @@
       "gloss": "Word",
       "fullVerseEn": "In the beginning was the Word, and the Word was with God, and the Word was God.",
       "englishPhrase": "the Word",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 73.7,
         "y": 13.6,
         "w": 5.7,
         "h": 1.31
       },
-      "validatedBoxPct": {
-        "x": 73.7,
-        "y": 13.6,
-        "w": 5.7,
-        "h": 1.31
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 73.7,
         "y": 13.6,
         "w": 5.7,
         "h": 1.31
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428969
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-vaticanus:john:3:16:0",
@@ -1205,32 +1086,27 @@
       "gloss": "Thus",
       "fullVerseEn": "For God so loved the world that He gave His one and only Son, that everyone who believes in Him shall not perish but have eternal life.",
       "englishPhrase": "so",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 75.7,
         "y": 59.6,
         "w": 6.6,
         "h": 1.32
       },
-      "validatedBoxPct": {
-        "x": 75.7,
-        "y": 59.6,
-        "w": 6.6,
-        "h": 1.32
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 75.7,
         "y": 59.6,
         "w": 6.6,
         "h": 1.32
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428982
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-vaticanus:1-corinthians:13:4:1",
@@ -1254,32 +1130,27 @@
       "gloss": "Love",
       "fullVerseEn": "Love is patient, love is kind. It does not envy, it does not boast, it is not proud.",
       "englishPhrase": "Love",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 54.3,
         "y": 70.74,
         "w": 6.6,
         "h": 1.3
       },
-      "validatedBoxPct": {
-        "x": 54.3,
-        "y": 70.74,
-        "w": 6.6,
-        "h": 1.3
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 54.3,
         "y": 70.74,
         "w": 6.6,
         "h": 1.3
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428984
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-vaticanus:philippians:4:13:1",
@@ -1303,32 +1174,27 @@
       "gloss": "I have strength",
       "fullVerseEn": "I can do all things through Christ who gives me strength.",
       "englishPhrase": "I can do",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 41.6,
         "y": 14.46,
         "w": 6.6,
         "h": 1.31
       },
-      "validatedBoxPct": {
-        "x": 41.6,
-        "y": 14.46,
-        "w": 6.6,
-        "h": 1.31
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 41.6,
         "y": 14.46,
         "w": 6.6,
         "h": 1.31
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428987
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-sinaiticus:matthew:5:3:0",
@@ -1352,32 +1218,27 @@
       "gloss": "Blessed [are]",
       "fullVerseEn": "“Blessed are the poor in spirit, for theirs is the kingdom of heaven.",
       "englishPhrase": "Blessed are",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 43,
         "y": 41.76,
         "w": 7.6,
         "h": 1.11
       },
-      "validatedBoxPct": {
-        "x": 43,
-        "y": 41.76,
-        "w": 7.6,
-        "h": 1.11
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 43,
         "y": 41.76,
         "w": 7.6,
         "h": 1.11
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428987
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-sinaiticus:john:3:16:7",
@@ -1401,32 +1262,27 @@
       "gloss": "world",
       "fullVerseEn": "For God so loved the world that He gave His one and only Son, that everyone who believes in Him shall not perish but have eternal life.",
       "englishPhrase": "world",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 53.4,
         "y": 67.86,
         "w": 5,
         "h": 1.13
       },
-      "validatedBoxPct": {
-        "x": 53.4,
-        "y": 67.86,
-        "w": 5,
-        "h": 1.13
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 53.4,
         "y": 67.86,
         "w": 5,
         "h": 1.13
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428987
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-sinaiticus:romans:8:28:8",
@@ -1450,32 +1306,27 @@
       "gloss": "works together",
       "fullVerseEn": "And we know that God works all things together for the good of those who love Him, who are called according to His purpose.",
       "englishPhrase": "works together",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 49.1,
         "y": 53.44,
         "w": 6.5,
         "h": 1.15
       },
-      "validatedBoxPct": {
-        "x": 49.1,
-        "y": 53.44,
-        "w": 6.5,
-        "h": 1.15
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 49.1,
         "y": 53.44,
         "w": 6.5,
         "h": 1.15
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428993
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-sinaiticus:1-corinthians:13:13:3",
@@ -1499,32 +1350,27 @@
       "gloss": "faith",
       "fullVerseEn": "And now these three remain: faith, hope, and love; but the greatest of these is love.",
       "englishPhrase": "faith",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 58.5,
         "y": 40.11,
         "w": 4.2,
         "h": 1.14
       },
-      "validatedBoxPct": {
-        "x": 58.5,
-        "y": 40.11,
-        "w": 4.2,
-        "h": 1.14
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 58.5,
         "y": 40.11,
         "w": 4.2,
         "h": 1.14
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428993
+      "validatedBy": null,
+      "validatedAt": null
     },
     {
       "wordKey": "codex-sinaiticus:revelation:1:8:3",
@@ -1548,35 +1394,28 @@
       "gloss": "Alpha",
       "fullVerseEn": "“I am the Alpha and the Omega,” says the Lord God, who is and was and is to come—the Almighty.",
       "englishPhrase": "Alpha",
-      "precisionSource": "verified-seed",
+      "precisionSource": "ai",
       "aiBoxPct": {
         "x": 58,
         "y": 26.55,
         "w": 3.6,
         "h": 1.14
       },
-      "validatedBoxPct": {
-        "x": 58,
-        "y": 26.55,
-        "w": 3.6,
-        "h": 1.14
-      },
+      "validatedBoxPct": null,
       "effectiveBoxPct": {
         "x": 58,
         "y": 26.55,
         "w": 3.6,
         "h": 1.14
       },
-      "status": "validated",
+      "status": "unvalidated",
       "yesVotes": 0,
       "noVotes": 0,
       "damagedVotes": 0,
       "proposals": [],
-      "validatedBy": "initial_verified_seed",
-      "validatedAt": 1797021428996
-    }
-  ],
-  "unvalidated": [
+      "validatedBy": null,
+      "validatedAt": null
+    },
     {
       "wordKey": "1qisa-a:isaiah:1:1:1",
       "manuscriptId": "1qisa-a",

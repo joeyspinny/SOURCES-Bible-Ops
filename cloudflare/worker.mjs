@@ -2240,20 +2240,20 @@ function hydrateWordValidationRow(row) {
 }
 
 async function getValidationPoolStats(db) {
-  const res = await db
-    .prepare(`SELECT status, COUNT(*) AS c FROM word_validations GROUP BY status`)
-    .all();
-  let validatedCount = 0;
-  let unvalidatedCount = 0;
-  let pendingCount = 0;
-  let rejectedCount = 0;
-  for (const r of res?.results || []) {
-    const c = Number(r.c || 0);
-    if (r.status === 'validated') validatedCount = c;
-    else if (r.status === 'unvalidated') unvalidatedCount = c;
-    else if (r.status === 'pending_consensus') pendingCount = c;
-    else if (r.status === 'rejected') rejectedCount = c;
-  }
+  const row = await db
+    .prepare(
+      `SELECT
+        SUM(CASE WHEN status = 'validated' AND validated_by IN ('super_user', 'community_consensus') THEN 1 ELSE 0 END) AS validated_count,
+        SUM(CASE WHEN status = 'unvalidated' THEN 1 ELSE 0 END) AS unvalidated_count,
+        SUM(CASE WHEN status = 'pending_consensus' THEN 1 ELSE 0 END) AS pending_count,
+        SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected_count
+      FROM word_validations`
+    )
+    .first();
+  const validatedCount = Number(row?.validated_count || 0);
+  const unvalidatedCount = Number(row?.unvalidated_count || 0);
+  const pendingCount = Number(row?.pending_count || 0);
+  const rejectedCount = Number(row?.rejected_count || 0);
   return {
     validatedCount,
     unvalidatedCount,
@@ -2272,6 +2272,7 @@ function buildBalancedDailyChunks(rows, cycleSeed) {
     const usedLang = new Set();
     const usedTestament = new Set();
     const usedBooks = new Set();
+    const usedChapters = new Set();
 
     // First pick prefers a different manuscript/language from the start of pool
     picked.push(pool.shift());
@@ -2279,6 +2280,7 @@ function buildBalancedDailyChunks(rows, cycleSeed) {
     usedLang.add((picked[0].language || '').toLowerCase());
     usedTestament.add(BOOK_BY_ID.get(picked[0].bookId)?.testament || 'OT');
     usedBooks.add(picked[0].bookId);
+    usedChapters.add(`${picked[0].bookId}:${picked[0].chapter}`);
 
     for (let slot = 1; slot < 4; slot += 1) {
       let bestIdx = 0;
@@ -2293,6 +2295,7 @@ function buildBalancedDailyChunks(rows, cycleSeed) {
         if (!usedLang.has(lang)) score += 40;
         if (!usedTestament.has(testament)) score += 30;
         if (!usedBooks.has(cand.bookId)) score += 15;
+        if (!usedChapters.has(`${cand.bookId}:${cand.chapter}`)) score += 5;
         if (score > bestScore) {
           bestScore = score;
           bestIdx = i;
@@ -2304,6 +2307,7 @@ function buildBalancedDailyChunks(rows, cycleSeed) {
       usedLang.add((chosen.language || '').toLowerCase());
       usedTestament.add(BOOK_BY_ID.get(chosen.bookId)?.testament || 'OT');
       usedBooks.add(chosen.bookId);
+      usedChapters.add(`${chosen.bookId}:${chosen.chapter}`);
     }
     chunks.push(picked);
   }
@@ -2311,7 +2315,13 @@ function buildBalancedDailyChunks(rows, cycleSeed) {
 }
 
 function selectDailyTimedStops(validatedRows, day) {
-  const sorted = [...validatedRows].sort((a, b) =>
+  const humanValidated = validatedRows.filter(
+    (r) =>
+      r &&
+      r.status === 'validated' &&
+      (r.validatedBy === 'super_user' || r.validatedBy === 'community_consensus')
+  );
+  const sorted = [...humanValidated].sort((a, b) =>
     a.wordKey < b.wordKey ? -1 : a.wordKey > b.wordKey ? 1 : 0
   );
   if (sorted.length === 0) return [];
@@ -2322,7 +2332,9 @@ function selectDailyTimedStops(validatedRows, day) {
     }));
   }
 
-  const dayIdx = Math.floor(Date.parse(`${day}T00:00:00Z`) / 86_400_000);
+  const dayIdx = Math.floor(
+    (Date.parse(`${day}T00:00:00Z`) - Date.parse('2026-12-11T00:00:00Z')) / 86_400_000
+  );
   const numDays = Math.floor(sorted.length / 4);
 
   if (numDays >= 2) {
@@ -2352,13 +2364,42 @@ function selectDailyTimedStops(validatedRows, day) {
     }));
   }
 
-  // 5..7 validated words: rotate deterministically so adjacent days never return the same 4
-  const ordered = seededShuffle(sorted, 'daily-small-pool');
-  const start = ((dayIdx % ordered.length) + ordered.length) % ordered.length;
-  const picked = [];
-  for (let i = 0; i < 4; i += 1) {
-    picked.push(ordered[(start + i) % ordered.length]);
+  // 5..7 validated words: rotate anchor by day and greedily maximize manuscript/book variety
+  const ordered = seededShuffle(sorted, `daily-small:${day}`);
+  const anchorIdx = ((dayIdx % ordered.length) + ordered.length) % ordered.length;
+  const pool = [...ordered];
+  const picked = [pool.splice(anchorIdx, 1)[0]];
+  const usedMs = new Set([picked[0].manuscriptId]);
+  const usedLang = new Set([(picked[0].language || '').toLowerCase()]);
+  const usedTestament = new Set([BOOK_BY_ID.get(picked[0].bookId)?.testament || 'OT']);
+  const usedBooks = new Set([picked[0].bookId]);
+  const usedChapters = new Set([`${picked[0].bookId}:${picked[0].chapter}`]);
+
+  for (let slot = 1; slot < 4 && pool.length > 0; slot += 1) {
+    let bestIdx = 0;
+    let bestScore = -1;
+    for (let i = 0; i < pool.length; i += 1) {
+      const cand = pool[i];
+      let score = 0;
+      if (!usedMs.has(cand.manuscriptId)) score += 100;
+      if (!usedLang.has((cand.language || '').toLowerCase())) score += 40;
+      if (!usedTestament.has(BOOK_BY_ID.get(cand.bookId)?.testament || 'OT')) score += 30;
+      if (!usedBooks.has(cand.bookId)) score += 15;
+      if (!usedChapters.has(`${cand.bookId}:${cand.chapter}`)) score += 5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    const chosen = pool.splice(bestIdx, 1)[0];
+    picked.push(chosen);
+    usedMs.add(chosen.manuscriptId);
+    usedLang.add((chosen.language || '').toLowerCase());
+    usedTestament.add(BOOK_BY_ID.get(chosen.bookId)?.testament || 'OT');
+    usedBooks.add(chosen.bookId);
+    usedChapters.add(`${chosen.bookId}:${chosen.chapter}`);
   }
+
   return picked.map((item, idx) => ({
     ...item,
     stopNumber: idx + 1,
@@ -2480,7 +2521,15 @@ function normalizeValidationRecordInput(raw, now) {
   const rawValidated = raw.validatedBoxPct ?? raw.validated_box_pct;
   const validatedBoxPct = rawValidated ? normalizeBoxPct(rawValidated, 'validatedBoxPct') : null;
   const rawStatus = String(raw.status || 'unvalidated').trim().toLowerCase();
-  const status = WORD_VALIDATION_STATUSES.has(rawStatus) ? rawStatus : 'unvalidated';
+  const rawValidatedBy = raw.validatedBy ?? raw.validated_by ?? null;
+  const isHumanValidated =
+    rawStatus === 'validated' &&
+    (rawValidatedBy === 'super_user' || rawValidatedBy === 'community_consensus');
+  const status = isHumanValidated
+    ? 'validated'
+    : WORD_VALIDATION_STATUSES.has(rawStatus) && rawStatus !== 'validated'
+      ? rawStatus
+      : 'unvalidated';
   const bookMeta = BOOK_BY_ID.get(bookId);
   const bookName = String(raw.bookName ?? raw.book_name ?? bookMeta?.name ?? bookId).trim().slice(0, 64);
   const imagePath = String(raw.imagePath ?? raw.image_path ?? '').trim().slice(0, 512);
@@ -2519,16 +2568,12 @@ function normalizeValidationRecordInput(raw, now) {
     englishPhrase: String(raw.englishPhrase ?? raw.english_phrase ?? '').trim().slice(0, 320),
     precisionSource: String(raw.precisionSource ?? raw.precision_source ?? 'ai').trim().slice(0, 64),
     aiBoxPctJson: JSON.stringify(aiBoxPct),
-    validatedBoxPctJson:
-      validatedBoxPct
-        ? JSON.stringify(validatedBoxPct)
-        : status === 'validated'
-          ? JSON.stringify(aiBoxPct)
-          : null,
+    validatedBoxPctJson: isHumanValidated
+      ? JSON.stringify(validatedBoxPct || aiBoxPct)
+      : null,
     status,
-    validatedBy: raw.validatedBy ?? raw.validated_by ?? (status === 'validated' ? 'initial_verified_seed' : null),
-    validatedAt:
-      raw.validatedAt ?? raw.validated_at ?? (status === 'validated' ? now : null),
+    validatedBy: isHumanValidated ? rawValidatedBy : null,
+    validatedAt: isHumanValidated ? (raw.validatedAt ?? raw.validated_at ?? now) : null,
     createdAt: Number(raw.createdAt ?? raw.created_at ?? now) || now,
     updatedAt: Number(raw.updatedAt ?? raw.updated_at ?? now) || now,
   };
@@ -3305,7 +3350,7 @@ export default {
         const [validatedRes, candidateRes, poolStats] = await Promise.all([
           db
             .prepare(
-              `SELECT * FROM word_validations WHERE status = 'validated' ORDER BY word_key ASC`
+              `SELECT * FROM word_validations WHERE status = 'validated' AND validated_by IN ('super_user', 'community_consensus') ORDER BY word_key ASC`
             )
             .all(),
           db
@@ -3359,6 +3404,9 @@ export default {
           }
           clauses.push(`status = ?`);
           params.push(statusParam);
+          if (statusParam === 'validated') {
+            clauses.push(`validated_by IN ('super_user', 'community_consensus')`);
+          }
         }
         if (manuscriptParam && manuscriptParam !== 'all') {
           clauses.push(`manuscript_id = ?`);
@@ -3398,7 +3446,7 @@ export default {
                 manuscript_id,
                 MAX(manuscript_name) AS manuscript_name,
                 COUNT(*) AS count,
-                SUM(CASE WHEN status = 'validated' THEN 1 ELSE 0 END) AS validated_count,
+                SUM(CASE WHEN status = 'validated' AND validated_by IN ('super_user', 'community_consensus') THEN 1 ELSE 0 END) AS validated_count,
                 SUM(CASE WHEN status = 'unvalidated' THEN 1 ELSE 0 END) AS unvalidated_count,
                 SUM(CASE WHEN status = 'pending_consensus' THEN 1 ELSE 0 END) AS pending_count,
                 SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected_count
@@ -3883,7 +3931,7 @@ export default {
         const res = await db
           .prepare(
             `SELECT * FROM word_validations
-             WHERE status = 'validated' AND validated_box_pct_json IS NOT NULL
+             WHERE status = 'validated' AND validated_by IN ('super_user', 'community_consensus') AND validated_box_pct_json IS NOT NULL
              ORDER BY book_id ASC, chapter ASC, verse ASC, word_idx ASC`
           )
           .all();

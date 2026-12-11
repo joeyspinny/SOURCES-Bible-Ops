@@ -187,20 +187,20 @@ function buildRecord(witness, word, bookId, chapter, verse, extra = {}) {
     englishPhrase,
     precisionSource: extra.precisionSource || witness.precision || 'ai',
     aiBoxPct: pct,
-    validatedBoxPct: extra.status === 'validated' ? pct : null,
+    validatedBoxPct: null,
     effectiveBoxPct: pct,
-    status: extra.status || 'unvalidated',
+    status: 'unvalidated',
     yesVotes: 0,
     noVotes: 0,
     damagedVotes: 0,
     proposals: [],
-    validatedBy: extra.status === 'validated' ? extra.validatedBy || 'initial_verified_seed' : null,
-    validatedAt: extra.status === 'validated' ? Date.now() : null,
+    validatedBy: null,
+    validatedAt: null,
   };
 }
 
 // ============================================================================
-// Set A: 32 High-Confidence Curated Validated Words (8 Full Daily Expeditions)
+// Set A: 32 High-Confidence Curated Candidate Words (seeded unvalidated until human review)
 // ============================================================================
 const SET_A_SPECS = [
   // All 4 single-word hand-verified-word entries in public/pixel-map/
@@ -282,9 +282,8 @@ function pickCuratedSetA() {
       throw new Error(`Could not find clean box for Set A spec ${JSON.stringify(spec)}`);
     }
     const rec = buildRecord(chosen.witness, chosen.word, spec.book, spec.ch, spec.v, {
-      status: 'validated',
-      validatedBy: 'initial_verified_seed',
-      precisionSource: chosen.witness.precision === 'hand-verified-word' ? 'hand-verified' : 'verified-seed',
+      status: 'unvalidated',
+      precisionSource: chosen.witness.precision === 'hand-verified-word' ? 'hand-verified' : 'ai',
       translit: spec.translit,
       englishPhrase: spec.englishPhrase,
     });
@@ -477,8 +476,8 @@ async function main() {
     setB.push(...batch);
   }
 
-  // Snapshot gets all 32 validated + 40 diverse unvalidated (10 from each of the 4 MSS)
-  const snapshotUnvalidated = [];
+  // Snapshot contains 0 pre-validated words (all seeded words start unvalidated until human validation)
+  const snapshotUnvalidated = [...setA];
   for (const msId of Object.keys(SET_B_QUOTAS)) {
     snapshotUnvalidated.push(...(setBByMs[msId] || []).slice(0, 10));
   }
@@ -486,18 +485,18 @@ async function main() {
   const snapshot = {
     generatedAt: new Date().toISOString(),
     stats: {
-      validatedCount: setA.length,
+      validatedCount: 0,
       unvalidatedSnapshotCount: snapshotUnvalidated.length,
       totalSeededCount: setA.length + setB.length,
-      daysReady: Math.floor(setA.length / 4),
+      daysReady: 0,
     },
-    validated: setA,
+    validated: [],
     unvalidated: snapshotUnvalidated,
   };
 
   fs.writeFileSync(SNAPSHOT_PATH, JSON.stringify(snapshot, null, 2));
   console.log(
-    `[snapshot] Wrote ${SNAPSHOT_PATH}: validated=${setA.length} (${Math.floor(setA.length / 4)} days), snapshotUnvalidated=${snapshotUnvalidated.length}, totalForD1=${setA.length + setB.length}`
+    `[snapshot] Wrote ${SNAPSHOT_PATH}: validated=0 (human-only gate), snapshotUnvalidated=${snapshotUnvalidated.length}, totalForD1=${setA.length + setB.length}`
   );
   console.log('[breakdown Set B]:', Object.fromEntries(Object.entries(setBByMs).map(([k, v]) => [k, v.length])));
 

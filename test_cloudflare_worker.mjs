@@ -746,6 +746,7 @@ async function runTests() {
         fullVerseEn: `Full verse ${i}`,
         aiBoxPct: { x: 10 + i, y: 20 + i, w: 6, h: 2.5 },
         status: 'validated',
+        validatedBy: i % 2 === 0 ? 'super_user' : 'community_consensus',
       });
     }
     const sampleUnvalidated = [];
@@ -769,6 +770,25 @@ async function runTests() {
       });
     }
 
+    // Attempting to seed status='validated' with initial_verified_seed must downgrade to unvalidated
+    const rejectedAiSeedItem = {
+      wordKey: '1qisa-a:isaiah:40:31:6',
+      manuscriptId: '1qisa-a',
+      manuscriptName: 'Great Isaiah Scroll',
+      language: 'Hebrew',
+      imagePath: '/images/dss/1qisa-a/col_33.jpg',
+      bookId: 'isaiah',
+      chapter: 40,
+      verse: 31,
+      wordIdx: 6,
+      origWord: 'כנשרים',
+      gloss: 'like eagles',
+      fullVerseEn: 'They will soar on wings like eagles',
+      aiBoxPct: { x: 20, y: 30, w: 8, h: 3 },
+      status: 'validated',
+      validatedBy: 'initial_verified_seed',
+    };
+
     // Unauthenticated seed must fail 401
     const unauthSeed = await call('/api/validations/seed', {
       method: 'POST',
@@ -781,15 +801,36 @@ async function runTests() {
     const seedRes = await call('/api/validations/seed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
-      body: { items: [...sampleValidated, ...sampleUnvalidated] },
+      body: { items: [...sampleValidated, ...sampleUnvalidated, rejectedAiSeedItem] },
     });
     assert.equal(seedRes.status, 200);
     const seedJson = await seedRes.json();
     assert.equal(seedJson.ok, true);
-    assert.equal(seedJson.inserted, 20);
+    assert.equal(seedJson.inserted, 21);
     assert.equal(seedJson.poolStats.validatedCount, 8);
-    assert.equal(seedJson.poolStats.unvalidatedCount, 12);
+    assert.equal(seedJson.poolStats.unvalidatedCount, 13);
     assert.equal(seedJson.poolStats.daysReady, 2);
+
+    // Legacy row forced into DB with status='validated' & validated_by='initial_verified_seed' must be ignored everywhere
+    db.sqlite
+      .prepare(`UPDATE word_validations SET status = 'validated', validated_by = 'initial_verified_seed', validated_box_pct_json = ai_box_pct_json WHERE word_key = ?`)
+      .run(rejectedAiSeedItem.wordKey);
+
+    const legacyPoolRes = await call('/api/validations/pool?status=validated&limit=50');
+    const legacyPoolJson = await legacyPoolRes.json();
+    assert.equal(legacyPoolJson.total, 8, 'Pool status=validated must exclude initial_verified_seed rows');
+    assert.equal(legacyPoolJson.poolStats.validatedCount, 8);
+    assert.equal(legacyPoolJson.poolStats.daysReady, 2);
+    assert.ok(
+      legacyPoolJson.items.every(
+        (it) => it.validatedBy === 'super_user' || it.validatedBy === 'community_consensus'
+      )
+    );
+
+    // Clean up legacy row back to unvalidated so rest of test counts remain exact
+    db.sqlite
+      .prepare(`UPDATE word_validations SET status = 'unvalidated', validated_by = NULL, validated_box_pct_json = NULL WHERE word_key = ?`)
+      .run(rejectedAiSeedItem.wordKey);
 
     // Re-seeding without overwrite inserts 0
     const seedDupRes = await call('/api/validations/seed', {
@@ -800,7 +841,7 @@ async function runTests() {
     const seedDupJson = await seedDupRes.json();
     assert.equal(seedDupJson.inserted, 0);
 
-    // GET /api/validations/daily: deterministic + strictly validated + distinct across adjacent days
+    // GET /api/validations/daily: deterministic + strictly human-validated + distinct across adjacent days
     const day1aRes = await call('/api/validations/daily?day=2026-12-11');
     assert.equal(day1aRes.status, 200);
     const day1a = await day1aRes.json();
@@ -810,6 +851,11 @@ async function runTests() {
     assert.equal(day1a.timedStops.length, 4);
     assert.equal(day1a.bonusWords.length, 10);
     assert.ok(day1a.timedStops.every((s) => s.status === 'validated'));
+    assert.ok(
+      day1a.timedStops.every(
+        (s) => s.validatedBy === 'super_user' || s.validatedBy === 'community_consensus'
+      )
+    );
     assert.ok(day1a.bonusWords.every((b) => b.status === 'unvalidated' || b.status === 'pending_consensus'));
 
     const day1bRes = await call('/api/validations/daily?day=2026-12-11');
@@ -825,6 +871,11 @@ async function runTests() {
     assert.equal(day2.editionNumber, 2);
     assert.equal(day2.timedStops.length, 4);
     assert.ok(day2.timedStops.every((s) => s.status === 'validated'));
+    assert.ok(
+      day2.timedStops.every(
+        (s) => s.validatedBy === 'super_user' || s.validatedBy === 'community_consensus'
+      )
+    );
     const day1Keys = new Set(day1a.timedStops.map((s) => s.wordKey));
     const day2Overlap = day2.timedStops.filter((s) => day1Keys.has(s.wordKey));
     assert.equal(day2Overlap.length, 0, 'Adjacent days with >=8 validated words must not overlap');
@@ -834,8 +885,8 @@ async function runTests() {
     assert.equal(poolRes.status, 200);
     const poolJson = await poolRes.json();
     assert.equal(poolJson.ok, true);
-    assert.equal(poolJson.total, 3);
-    assert.equal(poolJson.items.length, 3);
+    assert.equal(poolJson.total, 4);
+    assert.equal(poolJson.items.length, 4);
     assert.ok(poolJson.manuscripts.length === 4);
 
     // GET /api/validations/word
@@ -989,6 +1040,110 @@ async function runTests() {
     const onDemandLookup = await call(`/api/validations/word?key=${encodeURIComponent(onDemandKey)}`);
     const onDemandLookupJson = await onDemandLookup.json();
     assert.equal(onDemandLookupJson.item.origWord, 'θεὸν');
+
+    // 11. Human-only gating edge cases: 0 words, <4 words, and 12 single-manuscript words
+    const db2 = createMockD1();
+    const env2 = { ...env, DB: db2 };
+    const call2 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+        env2,
+        ctx
+      );
+
+    try {
+      // Seed 6 unvalidated + 1 forced legacy initial_verified_seed row, 0 human-validated
+      await call2('/api/validations/seed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: { items: sampleUnvalidated.slice(0, 6) },
+      });
+      db2.sqlite
+        .prepare(`UPDATE word_validations SET status = 'validated', validated_by = 'initial_verified_seed' WHERE word_key = ?`)
+        .run(sampleUnvalidated[0].wordKey);
+
+      const zeroHumanRes = await call2('/api/validations/daily?day=2026-12-11');
+      const zeroHuman = await zeroHumanRes.json();
+      assert.equal(zeroHuman.timedStops.length, 0, '0 human-validated words must return 0 timedStops');
+      assert.equal(zeroHuman.poolStats.validatedCount, 0);
+      assert.equal(zeroHuman.poolStats.daysReady, 0);
+
+      // Promote 2 words as super_user -> daily returns strictly 2 stops (never pulls unvalidated)
+      for (const k of [sampleUnvalidated[1].wordKey, sampleUnvalidated[2].wordKey]) {
+        await call2('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+          body: { wordKey: k, verdict: 'yes', voterUid: 'joey', source: 'superuser_studio' },
+        });
+      }
+      const twoHumanRes = await call2('/api/validations/daily?day=2026-12-11');
+      const twoHuman = await twoHumanRes.json();
+      assert.equal(twoHuman.timedStops.length, 2, '<4 human-validated words returns only those 2 words');
+      assert.equal(twoHuman.poolStats.validatedCount, 2);
+      assert.equal(twoHuman.poolStats.daysReady, 0);
+      assert.ok(twoHuman.timedStops.every((s) => s.validatedBy === 'super_user'));
+
+      // Reset and seed 12 super_user words in codex-sinaiticus across 4 books (mirroring live D1)
+      db2.sqlite.exec(`DELETE FROM word_validations; DELETE FROM word_validation_votes;`);
+      const sinaiticus12 = [
+        { book: 'john', ch: 1, v: 1, idx: 1 },
+        { book: 'john', ch: 1, v: 14, idx: 0 },
+        { book: 'john', ch: 1, v: 24, idx: 0 },
+        { book: 'john', ch: 3, v: 1, idx: 2 },
+        { book: 'john', ch: 20, v: 1, idx: 2 },
+        { book: 'john', ch: 20, v: 8, idx: 1 },
+        { book: 'acts', ch: 1, v: 1, idx: 0 },
+        { book: 'acts', ch: 1, v: 7, idx: 13 },
+        { book: 'acts', ch: 2, v: 1, idx: 0 },
+        { book: 'galatians', ch: 5, v: 1, idx: 3 },
+        { book: 'galatians', ch: 5, v: 6, idx: 9 },
+        { book: 'ephesians', ch: 6, v: 5, idx: 12 },
+      ].map((x, i) => ({
+        wordKey: `codex-sinaiticus:${x.book}:${x.ch}:${x.v}:${x.idx}`,
+        manuscriptId: 'codex-sinaiticus',
+        manuscriptName: 'Codex Sinaiticus',
+        language: 'Greek',
+        imagePath: '/images/sinaiticus/folio_248r.jpg',
+        bookId: x.book,
+        chapter: x.ch,
+        verse: x.v,
+        wordIdx: x.idx,
+        origWord: `w_${i}`,
+        gloss: `g_${i}`,
+        fullVerseEn: `verse ${i}`,
+        aiBoxPct: { x: 10 + i, y: 20, w: 5, h: 2 },
+        status: 'validated',
+        validatedBy: 'super_user',
+      }));
+      const s12Res = await call2('/api/validations/seed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: { items: sinaiticus12 },
+      });
+      const s12Json = await s12Res.json();
+      assert.equal(s12Json.poolStats.validatedCount, 12);
+      assert.equal(s12Json.poolStats.daysReady, 3);
+
+      const d1 = await (await call2('/api/validations/daily?day=2026-12-11')).json();
+      const d2 = await (await call2('/api/validations/daily?day=2026-12-12')).json();
+      const d3 = await (await call2('/api/validations/daily?day=2026-12-13')).json();
+      assert.equal(d1.timedStops.length, 4);
+      assert.equal(d2.timedStops.length, 4);
+      assert.equal(d3.timedStops.length, 4);
+      const allKeys = new Set([
+        ...d1.timedStops.map((s) => s.wordKey),
+        ...d2.timedStops.map((s) => s.wordKey),
+        ...d3.timedStops.map((s) => s.wordKey),
+      ]);
+      assert.equal(allKeys.size, 12, '3 days with 12 validated words must cover all 12 distinct words');
+      assert.ok(new Set(d1.timedStops.map((s) => s.bookId)).size >= 2, 'Day 1 should diversify books');
+    } finally {
+      db2.sqlite.close();
+    }
 
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
