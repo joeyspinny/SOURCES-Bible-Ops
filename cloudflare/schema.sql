@@ -189,3 +189,57 @@ CREATE TABLE IF NOT EXISTS witness_marks (
 CREATE INDEX IF NOT EXISTS idx_witness_marks_item ON witness_marks(item_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_witness_marks_item_uid ON witness_marks(item_id, voter_uid);
 
+-- Unified Manuscript Word-Box Validation Pool & Votes
+CREATE TABLE IF NOT EXISTS word_validations (
+  word_key TEXT PRIMARY KEY,
+  manuscript_id TEXT NOT NULL,
+  manuscript_name TEXT NOT NULL,
+  siglum TEXT NOT NULL DEFAULT '',
+  date_display TEXT NOT NULL DEFAULT '',
+  language TEXT NOT NULL DEFAULT 'Hebrew',
+  folio TEXT NOT NULL DEFAULT '',
+  image_path TEXT NOT NULL,
+  image_width INTEGER NOT NULL DEFAULT 1200,
+  image_height INTEGER NOT NULL DEFAULT 800,
+  book_id TEXT NOT NULL,
+  book_name TEXT NOT NULL,
+  chapter INTEGER NOT NULL,
+  verse INTEGER NOT NULL,
+  word_idx INTEGER NOT NULL DEFAULT 0,
+  orig_word TEXT NOT NULL,
+  ancient_word TEXT NOT NULL DEFAULT '',
+  translit TEXT NOT NULL DEFAULT '',
+  gloss TEXT NOT NULL DEFAULT '',
+  full_verse_en TEXT NOT NULL DEFAULT '',
+  english_phrase TEXT NOT NULL DEFAULT '',
+  precision_source TEXT NOT NULL DEFAULT 'ai',
+  ai_box_pct_json TEXT NOT NULL,
+  validated_box_pct_json TEXT,
+  status TEXT NOT NULL DEFAULT 'unvalidated',
+  yes_votes INTEGER NOT NULL DEFAULT 0,
+  no_votes INTEGER NOT NULL DEFAULT 0,
+  damaged_votes INTEGER NOT NULL DEFAULT 0,
+  proposals_json TEXT NOT NULL DEFAULT '[]',
+  validated_by TEXT,
+  validated_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_word_validations_status_ms ON word_validations(status, manuscript_id);
+CREATE INDEX IF NOT EXISTS idx_word_validations_ref ON word_validations(book_id, chapter, verse);
+CREATE INDEX IF NOT EXISTS idx_word_validations_status_updated ON word_validations(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS word_validation_votes (
+  id TEXT PRIMARY KEY,
+  word_key TEXT NOT NULL,
+  voter_uid TEXT NOT NULL,
+  voter_role TEXT NOT NULL DEFAULT 'user',
+  verdict TEXT NOT NULL,
+  proposed_box_pct_json TEXT,
+  source TEXT NOT NULL DEFAULT 'bonus_sprint',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_word_validation_votes_key_uid ON word_validation_votes(word_key, voter_uid);
+

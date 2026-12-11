@@ -714,6 +714,282 @@ async function runTests() {
     assert.equal(wCustom3FarJson.agreedCount, 1);
     assert.equal(wCustom3FarJson.totalWitnesses, 3);
 
+    // 10. Unified Manuscript Word-Box Validation Pool & Consensus (/api/validations/*)
+    const valCorsRes = await call('/api/validations/vote', { method: 'OPTIONS' });
+    assert.equal(valCorsRes.status, 204);
+    assert.ok(
+      (valCorsRes.headers.get('Access-Control-Allow-Headers') || '').includes('X-Superuser-Key'),
+      'CORS must allow X-Superuser-Key header'
+    );
+
+    const sampleValidated = [];
+    const manuscriptsList = [
+      { id: '1qisa-a', name: 'Great Isaiah Scroll', lang: 'Hebrew', img: '/images/dss/1qisa-a/col_44.jpg', book: 'isaiah', ch: 53 },
+      { id: 'codex-vaticanus', name: 'Codex Vaticanus', lang: 'Greek', img: '/images/vaticanus/p_1349.jpg', book: 'john', ch: 1 },
+      { id: 'leningrad-codex', name: 'Leningrad Codex', lang: 'Hebrew', img: '/images/leningrad/folio_001v.jpg', book: 'genesis', ch: 1 },
+      { id: 'codex-sinaiticus', name: 'Codex Sinaiticus', lang: 'Greek', img: '/images/sinaiticus/folio_248r.jpg', book: 'john', ch: 3 },
+    ];
+    for (let i = 0; i < 8; i += 1) {
+      const m = manuscriptsList[i % 4];
+      sampleValidated.push({
+        wordKey: `${m.id}:${m.book}:${m.ch}:${i + 1}:0`,
+        manuscriptId: m.id,
+        manuscriptName: m.name,
+        language: m.lang,
+        imagePath: m.img,
+        bookId: m.book,
+        chapter: m.ch,
+        verse: i + 1,
+        wordIdx: 0,
+        origWord: `word_${i}`,
+        gloss: `gloss_${i}`,
+        fullVerseEn: `Full verse ${i}`,
+        aiBoxPct: { x: 10 + i, y: 20 + i, w: 6, h: 2.5 },
+        status: 'validated',
+      });
+    }
+    const sampleUnvalidated = [];
+    for (let i = 0; i < 12; i += 1) {
+      const m = manuscriptsList[i % 4];
+      sampleUnvalidated.push({
+        wordKey: `${m.id}:${m.book}:${m.ch}:${50 + i}:1`,
+        manuscriptId: m.id,
+        manuscriptName: m.name,
+        language: m.lang,
+        imagePath: m.img,
+        bookId: m.book,
+        chapter: m.ch,
+        verse: 50 + i,
+        wordIdx: 1,
+        origWord: `ai_word_${i}`,
+        gloss: `ai_gloss_${i}`,
+        fullVerseEn: `AI verse ${i}`,
+        aiBoxPct: { x: 25 + (i % 5), y: 35 + i, w: 7, h: 2.4 },
+        status: 'unvalidated',
+      });
+    }
+
+    // Unauthenticated seed must fail 401
+    const unauthSeed = await call('/api/validations/seed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { items: sampleValidated },
+    });
+    assert.equal(unauthSeed.status, 401);
+
+    // Super-User seed succeeds
+    const seedRes = await call('/api/validations/seed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+      body: { items: [...sampleValidated, ...sampleUnvalidated] },
+    });
+    assert.equal(seedRes.status, 200);
+    const seedJson = await seedRes.json();
+    assert.equal(seedJson.ok, true);
+    assert.equal(seedJson.inserted, 20);
+    assert.equal(seedJson.poolStats.validatedCount, 8);
+    assert.equal(seedJson.poolStats.unvalidatedCount, 12);
+    assert.equal(seedJson.poolStats.daysReady, 2);
+
+    // Re-seeding without overwrite inserts 0
+    const seedDupRes = await call('/api/validations/seed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+      body: { items: sampleValidated },
+    });
+    const seedDupJson = await seedDupRes.json();
+    assert.equal(seedDupJson.inserted, 0);
+
+    // GET /api/validations/daily: deterministic + strictly validated + distinct across adjacent days
+    const day1aRes = await call('/api/validations/daily?day=2026-12-11');
+    assert.equal(day1aRes.status, 200);
+    const day1a = await day1aRes.json();
+    assert.equal(day1a.ok, true);
+    assert.equal(day1a.day, '2026-12-11');
+    assert.equal(day1a.editionNumber, 1);
+    assert.equal(day1a.timedStops.length, 4);
+    assert.equal(day1a.bonusWords.length, 10);
+    assert.ok(day1a.timedStops.every((s) => s.status === 'validated'));
+    assert.ok(day1a.bonusWords.every((b) => b.status === 'unvalidated' || b.status === 'pending_consensus'));
+
+    const day1bRes = await call('/api/validations/daily?day=2026-12-11');
+    const day1b = await day1bRes.json();
+    assert.deepEqual(
+      day1a.timedStops.map((s) => s.wordKey),
+      day1b.timedStops.map((s) => s.wordKey),
+      'Same day must return identical deterministic stops'
+    );
+
+    const day2Res = await call('/api/validations/daily?day=2026-12-12');
+    const day2 = await day2Res.json();
+    assert.equal(day2.editionNumber, 2);
+    assert.equal(day2.timedStops.length, 4);
+    assert.ok(day2.timedStops.every((s) => s.status === 'validated'));
+    const day1Keys = new Set(day1a.timedStops.map((s) => s.wordKey));
+    const day2Overlap = day2.timedStops.filter((s) => day1Keys.has(s.wordKey));
+    assert.equal(day2Overlap.length, 0, 'Adjacent days with >=8 validated words must not overlap');
+
+    // GET /api/validations/pool filtering & search
+    const poolRes = await call('/api/validations/pool?status=unvalidated&manuscript=1qisa-a&limit=10');
+    assert.equal(poolRes.status, 200);
+    const poolJson = await poolRes.json();
+    assert.equal(poolJson.ok, true);
+    assert.equal(poolJson.total, 3);
+    assert.equal(poolJson.items.length, 3);
+    assert.ok(poolJson.manuscripts.length === 4);
+
+    // GET /api/validations/word
+    const wordByRef = await call('/api/validations/word?book=isaiah&chapter=53&verse=1');
+    assert.equal(wordByRef.status, 200);
+    const wordByRefJson = await wordByRef.json();
+    assert.equal(wordByRefJson.items.length, 1);
+    assert.equal(wordByRefJson.item.wordKey, '1qisa-a:isaiah:53:1:0');
+
+    // Regular user consensus: 2 Yes votes (no Fix votes) -> auto-promotes to validated
+    const uKey0 = sampleUnvalidated[0].wordKey;
+    const vYes1 = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKey0, verdict: 'yes', voterUid: 'user_a', source: 'bonus_sprint' },
+    });
+    const vYes1Json = await vYes1.json();
+    assert.equal(vYes1Json.status, 'pending_consensus');
+    assert.equal(vYes1Json.yesVotes, 1);
+    assert.equal(vYes1Json.xpEarned, 15);
+    assert.equal(vYes1Json.promoted, false);
+
+    // Deduplicate same voter_uid
+    const vYes1Dup = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKey0, verdict: 'yes', voterUid: 'user_a', source: 'bonus_sprint' },
+    });
+    const vYes1DupJson = await vYes1Dup.json();
+    assert.equal(vYes1DupJson.yesVotes, 1);
+    assert.equal(vYes1DupJson.status, 'pending_consensus');
+
+    // Second distinct voter Yes -> auto-promotes
+    const vYes2 = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKey0, verdict: 'yes', voterUid: 'user_b', source: 'bonus_sprint' },
+    });
+    const vYes2Json = await vYes2.json();
+    assert.equal(vYes2Json.status, 'validated');
+    assert.equal(vYes2Json.yesVotes, 2);
+    assert.equal(vYes2Json.promoted, true);
+    assert.equal(vYes2Json.validatedBy, 'community_consensus');
+
+    // Regular user consensus: 2 Fix votes with IoU >= 0.42 -> averages & auto-promotes
+    const uKey1 = sampleUnvalidated[1].wordKey;
+    const vFix1 = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        wordKey: uKey1,
+        verdict: 'fix',
+        proposedBoxPct: { x: 40, y: 30, w: 10, h: 4 },
+        voterUid: 'user_a',
+        source: 'bonus_sprint',
+      },
+    });
+    const vFix1Json = await vFix1.json();
+    assert.equal(vFix1Json.status, 'pending_consensus');
+    assert.equal(vFix1Json.noVotes, 1);
+    assert.equal(vFix1Json.xpEarned, 25);
+
+    const vFix2 = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        wordKey: uKey1,
+        verdict: 'fix',
+        proposedBoxPct: { x: 41, y: 30.2, w: 10, h: 4 },
+        voterUid: 'user_b',
+        source: 'bonus_sprint',
+      },
+    });
+    const vFix2Json = await vFix2.json();
+    assert.equal(vFix2Json.status, 'validated');
+    assert.equal(vFix2Json.promoted, true);
+    assert.equal(vFix2Json.validatedBy, 'community_consensus');
+    assert.equal(vFix2Json.validatedBoxPct.x, 40.5);
+    assert.equal(vFix2Json.validatedBoxPct.y, 30.1);
+
+    // 3 Damaged votes -> rejected
+    const uKey2 = sampleUnvalidated[2].wordKey;
+    await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKey2, verdict: 'damaged', voterUid: 'u1', source: 'bonus_sprint' },
+    });
+    await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKey2, verdict: 'damaged', voterUid: 'u2', source: 'bonus_sprint' },
+    });
+    const vDmg3 = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { wordKey: uKey2, verdict: 'damaged', voterUid: 'u3', source: 'bonus_sprint' },
+    });
+    const vDmg3Json = await vDmg3.json();
+    assert.equal(vDmg3Json.status, 'rejected');
+    assert.equal(vDmg3Json.xpEarned, 10);
+
+    // Super-User instant Fix promotion + Export Patch
+    const uKey3 = sampleUnvalidated[3].wordKey;
+    const suFix = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+      body: {
+        wordKey: uKey3,
+        verdict: 'fix',
+        proposedBoxPct: { x: 52.5, y: 44.5, w: 8.2, h: 2.6 },
+        voterUid: 'joey',
+        source: 'superuser_studio',
+      },
+    });
+    const suFixJson = await suFix.json();
+    assert.equal(suFixJson.status, 'validated');
+    assert.equal(suFixJson.validatedBy, 'super_user');
+    assert.equal(suFixJson.voterRole, 'super_user');
+    assert.equal(suFixJson.validatedBoxPct.x, 52.5);
+
+    const patchRes = await call('/api/validations/export-patch');
+    assert.equal(patchRes.status, 200);
+    const patchJson = await patchRes.json();
+    assert.equal(patchJson.ok, true);
+    assert.equal(patchJson.count, 2, 'Should export the 2 human-corrected boxes (uKey1 & uKey3)');
+
+    // On-demand wordMeta auto-UPSERT from mobile_viewer
+    const onDemandKey = 'codex-vaticanus:romans:8:28:4';
+    const onDemandVote = await call('/api/validations/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        wordKey: onDemandKey,
+        verdict: 'yes',
+        voterUid: 'mobile_user_1',
+        source: 'mobile_viewer',
+        wordMeta: {
+          manuscriptName: 'Codex Vaticanus',
+          language: 'Greek',
+          imagePath: '/images/vaticanus/p_1452.jpg',
+          origWord: 'θεὸν',
+          gloss: 'God',
+          aiBoxPct: { x: 31.2, y: 42.5, w: 3.1, h: 1.3 },
+        },
+      },
+    });
+    assert.equal(onDemandVote.status, 200);
+    const onDemandJson = await onDemandVote.json();
+    assert.equal(onDemandJson.status, 'pending_consensus');
+    assert.equal(onDemandJson.xpEarned, 15);
+    const onDemandLookup = await call(`/api/validations/word?key=${encodeURIComponent(onDemandKey)}`);
+    const onDemandLookupJson = await onDemandLookup.json();
+    assert.equal(onDemandLookupJson.item.origWord, 'θεὸν');
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;

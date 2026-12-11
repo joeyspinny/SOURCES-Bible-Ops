@@ -182,7 +182,7 @@ function getCorsHeaders(request, env) {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Superuser-Key',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -2137,6 +2137,403 @@ function summarizeWitnessCluster(marks) {
   return { consensusReached, agreedCount, totalWitnesses, consensusPoints };
 }
 
+// ============================================================================
+// Unified Manuscript Word-Box Validation Pool & Consensus Engine
+// ============================================================================
+
+const WORD_VALIDATION_STATUSES = new Set([
+  'unvalidated',
+  'pending_consensus',
+  'validated',
+  'rejected',
+]);
+const WORD_VALIDATION_VERDICTS = new Set(['yes', 'fix', 'damaged', 'reject']);
+const WORD_VALIDATION_SOURCES = new Set([
+  'mobile_viewer',
+  'bonus_sprint',
+  'superuser_studio',
+]);
+const VALIDATION_FIX_IOU_THRESHOLD = 0.42;
+
+function isSuperUserRequest(request, env, body = null) {
+  const expected = String(env.SUPERUSER_KEY || env.ADMIN_TOKEN || 'scrolls-admin').trim();
+  if (!expected) return false;
+  const headerKey = String(request.headers.get('X-Superuser-Key') || '').trim();
+  if (headerKey && headerKey === expected) return true;
+  const bodyKey =
+    body && typeof body.superuserKey === 'string' ? body.superuserKey.trim() : '';
+  if (bodyKey && bodyKey === expected) return true;
+  return false;
+}
+
+function fnv1aHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function createSeededRng(seedStr) {
+  let state = fnv1aHash(String(seedStr || 'sources')) || 1;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function seededShuffle(arr, seedStr) {
+  const copy = [...arr];
+  const rng = createSeededRng(seedStr);
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function hydrateWordValidationRow(row) {
+  if (!row) return null;
+  const aiBoxPct = safeJsonParse(row.ai_box_pct_json, null);
+  const validatedBoxPct = safeJsonParse(row.validated_box_pct_json, null);
+  return {
+    wordKey: row.word_key,
+    manuscriptId: row.manuscript_id,
+    manuscriptName: row.manuscript_name,
+    siglum: row.siglum || '',
+    dateDisplay: row.date_display || '',
+    language: row.language || 'Hebrew',
+    folio: row.folio || '',
+    imagePath: row.image_path,
+    imageWidth: Number(row.image_width || 1200),
+    imageHeight: Number(row.image_height || 800),
+    bookId: row.book_id,
+    bookName: row.book_name,
+    chapter: Number(row.chapter),
+    verse: Number(row.verse),
+    wordIdx: Number(row.word_idx || 0),
+    origWord: row.orig_word,
+    ancientWord: row.ancient_word || '',
+    translit: row.translit || '',
+    gloss: row.gloss || '',
+    fullVerseEn: row.full_verse_en || '',
+    englishPhrase: row.english_phrase || '',
+    precisionSource: row.precision_source || 'ai',
+    aiBoxPct,
+    validatedBoxPct,
+    effectiveBoxPct: validatedBoxPct || aiBoxPct,
+    status: row.status,
+    yesVotes: Number(row.yes_votes || 0),
+    noVotes: Number(row.no_votes || 0),
+    damagedVotes: Number(row.damaged_votes || 0),
+    proposals: safeJsonParse(row.proposals_json, []),
+    validatedBy: row.validated_by || null,
+    validatedAt: row.validated_at ? Number(row.validated_at) : null,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+async function getValidationPoolStats(db) {
+  const res = await db
+    .prepare(`SELECT status, COUNT(*) AS c FROM word_validations GROUP BY status`)
+    .all();
+  let validatedCount = 0;
+  let unvalidatedCount = 0;
+  let pendingCount = 0;
+  let rejectedCount = 0;
+  for (const r of res?.results || []) {
+    const c = Number(r.c || 0);
+    if (r.status === 'validated') validatedCount = c;
+    else if (r.status === 'unvalidated') unvalidatedCount = c;
+    else if (r.status === 'pending_consensus') pendingCount = c;
+    else if (r.status === 'rejected') rejectedCount = c;
+  }
+  return {
+    validatedCount,
+    unvalidatedCount,
+    pendingCount,
+    rejectedCount,
+    daysReady: Math.floor(validatedCount / 4),
+  };
+}
+
+function buildBalancedDailyChunks(rows, cycleSeed) {
+  const pool = seededShuffle(rows, cycleSeed);
+  const chunks = [];
+  while (pool.length >= 4) {
+    const picked = [];
+    const usedMs = new Set();
+    const usedLang = new Set();
+    const usedTestament = new Set();
+    const usedBooks = new Set();
+
+    // First pick prefers a different manuscript/language from the start of pool
+    picked.push(pool.shift());
+    usedMs.add(picked[0].manuscriptId);
+    usedLang.add((picked[0].language || '').toLowerCase());
+    usedTestament.add(BOOK_BY_ID.get(picked[0].bookId)?.testament || 'OT');
+    usedBooks.add(picked[0].bookId);
+
+    for (let slot = 1; slot < 4; slot += 1) {
+      let bestIdx = 0;
+      let bestScore = -1;
+      for (let i = 0; i < pool.length; i += 1) {
+        const cand = pool[i];
+        const ms = cand.manuscriptId;
+        const lang = (cand.language || '').toLowerCase();
+        const testament = BOOK_BY_ID.get(cand.bookId)?.testament || 'OT';
+        let score = 0;
+        if (!usedMs.has(ms)) score += 100;
+        if (!usedLang.has(lang)) score += 40;
+        if (!usedTestament.has(testament)) score += 30;
+        if (!usedBooks.has(cand.bookId)) score += 15;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      const chosen = pool.splice(bestIdx, 1)[0];
+      picked.push(chosen);
+      usedMs.add(chosen.manuscriptId);
+      usedLang.add((chosen.language || '').toLowerCase());
+      usedTestament.add(BOOK_BY_ID.get(chosen.bookId)?.testament || 'OT');
+      usedBooks.add(chosen.bookId);
+    }
+    chunks.push(picked);
+  }
+  return chunks;
+}
+
+function selectDailyTimedStops(validatedRows, day) {
+  const sorted = [...validatedRows].sort((a, b) =>
+    a.wordKey < b.wordKey ? -1 : a.wordKey > b.wordKey ? 1 : 0
+  );
+  if (sorted.length === 0) return [];
+  if (sorted.length <= 4) {
+    return seededShuffle(sorted, `daily:${day}`).map((item, idx) => ({
+      ...item,
+      stopNumber: idx + 1,
+    }));
+  }
+
+  const dayIdx = Math.floor(Date.parse(`${day}T00:00:00Z`) / 86_400_000);
+  const numDays = Math.floor(sorted.length / 4);
+
+  if (numDays >= 2) {
+    const cycleIdx = Math.floor(dayIdx / numDays);
+    const slot = ((dayIdx % numDays) + numDays) % numDays;
+    const chunks = buildBalancedDailyChunks(sorted, `cycle:${cycleIdx}`);
+
+    // Prevent adjacent-day repeat across cycle boundary (slot === 0 vs prev cycle's last slot)
+    if (chunks.length >= 2) {
+      const prevChunks = buildBalancedDailyChunks(sorted, `cycle:${cycleIdx - 1}`);
+      const prevLastKeys = new Set((prevChunks[prevChunks.length - 1] || []).map((x) => x.wordKey));
+      const overlaps = chunks[0].some((x) => prevLastKeys.has(x.wordKey));
+      if (overlaps) {
+        const altIdx = chunks.findIndex(
+          (ch, idx) => idx > 0 && !ch.some((x) => prevLastKeys.has(x.wordKey))
+        );
+        const swapWith = altIdx > 0 ? altIdx : 1;
+        const tmp = chunks[0];
+        chunks[0] = chunks[swapWith];
+        chunks[swapWith] = tmp;
+      }
+    }
+
+    return (chunks[slot] || chunks[0]).map((item, idx) => ({
+      ...item,
+      stopNumber: idx + 1,
+    }));
+  }
+
+  // 5..7 validated words: rotate deterministically so adjacent days never return the same 4
+  const ordered = seededShuffle(sorted, 'daily-small-pool');
+  const start = ((dayIdx % ordered.length) + ordered.length) % ordered.length;
+  const picked = [];
+  for (let i = 0; i < 4; i += 1) {
+    picked.push(ordered[(start + i) % ordered.length]);
+  }
+  return picked.map((item, idx) => ({
+    ...item,
+    stopNumber: idx + 1,
+  }));
+}
+
+function selectDailyBonusWords(candidateRows, day, excludeKeys = new Set(), count = 10) {
+  if (candidateRows.length === 0) return [];
+  const fresh = candidateRows.filter((r) => !excludeKeys.has(r.wordKey));
+  const pool = fresh.length >= count ? fresh : [...fresh, ...candidateRows.filter((r) => excludeKeys.has(r.wordKey))];
+
+  const unvalidated = seededShuffle(
+    pool.filter((r) => r.status === 'unvalidated'),
+    `bonus-u:${day}`
+  );
+  const pending = seededShuffle(
+    pool.filter((r) => r.status === 'pending_consensus'),
+    `bonus-p:${day}`
+  );
+
+  const interleaveByManuscript = (list) => {
+    const byMs = new Map();
+    for (const item of list) {
+      if (!byMs.has(item.manuscriptId)) byMs.set(item.manuscriptId, []);
+      byMs.get(item.manuscriptId).push(item);
+    }
+    const keys = seededShuffle(Array.from(byMs.keys()), `bonus-ms:${day}`);
+    const out = [];
+    let added = true;
+    while (added) {
+      added = false;
+      for (const k of keys) {
+        const arr = byMs.get(k);
+        if (arr && arr.length > 0) {
+          out.push(arr.shift());
+          added = true;
+        }
+      }
+    }
+    return out;
+  };
+
+  const combined = [...interleaveByManuscript(unvalidated), ...interleaveByManuscript(pending)];
+  return combined.slice(0, count);
+}
+
+function findConsensusFixBox(proposals) {
+  if (!Array.isArray(proposals) || proposals.length < 2) return null;
+  let bestCluster = null;
+  for (let i = 0; i < proposals.length; i += 1) {
+    const a = proposals[i];
+    if (!a?.box || !a?.voter_uid) continue;
+    const cluster = [a];
+    const seenVoters = new Set([a.voter_uid]);
+    for (let j = 0; j < proposals.length; j += 1) {
+      if (i === j) continue;
+      const b = proposals[j];
+      if (!b?.box || !b?.voter_uid || seenVoters.has(b.voter_uid)) continue;
+      if (computeBoxIoU(a.box, b.box) >= VALIDATION_FIX_IOU_THRESHOLD) {
+        cluster.push(b);
+        seenVoters.add(b.voter_uid);
+      }
+    }
+    if (cluster.length >= 2 && (!bestCluster || cluster.length > bestCluster.length)) {
+      bestCluster = cluster;
+    }
+  }
+  if (!bestCluster) return null;
+  const n = bestCluster.length;
+  const avg = bestCluster.reduce(
+    (acc, p) => {
+      acc.x += Number(p.box.x);
+      acc.y += Number(p.box.y);
+      acc.w += Number(p.box.w);
+      acc.h += Number(p.box.h);
+      return acc;
+    },
+    { x: 0, y: 0, w: 0, h: 0 }
+  );
+  return normalizeBoxPct(
+    { x: avg.x / n, y: avg.y / n, w: avg.w / n, h: avg.h / n },
+    'consensusBoxPct'
+  );
+}
+
+function boxesDifferPct(a, b) {
+  if (!a || !b) return false;
+  return (
+    Math.abs(Number(a.x) - Number(b.x)) > 0.005 ||
+    Math.abs(Number(a.y) - Number(b.y)) > 0.005 ||
+    Math.abs(Number(a.w) - Number(b.w)) > 0.005 ||
+    Math.abs(Number(a.h) - Number(b.h)) > 0.005
+  );
+}
+
+function normalizeValidationRecordInput(raw, now) {
+  if (!raw || typeof raw !== 'object') {
+    const err = new Error('Validation record must be an object');
+    err.statusCode = 400;
+    throw err;
+  }
+  const manuscriptId = String(raw.manuscriptId ?? raw.manuscript_id ?? '').trim().slice(0, 96);
+  const bookId = normalizeBookId(raw.bookId ?? raw.book_id ?? raw.book);
+  const chapter = Number(raw.chapter);
+  const verse = Number(raw.verse);
+  const wordIdx = Number(raw.wordIdx ?? raw.word_idx ?? 0);
+  if (!manuscriptId || !bookId || !Number.isInteger(chapter) || chapter < 1 || !Number.isInteger(verse) || verse < 1) {
+    const err = new Error('manuscriptId, bookId, chapter, and verse are required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const safeWordIdx = Number.isInteger(wordIdx) && wordIdx >= 0 ? wordIdx : 0;
+  const wordKey = String(
+    raw.wordKey ?? raw.word_key ?? `${manuscriptId}:${bookId}:${chapter}:${verse}:${safeWordIdx}`
+  )
+    .trim()
+    .slice(0, 200);
+  const aiBoxPct = normalizeBoxPct(raw.aiBoxPct ?? raw.ai_box_pct ?? raw.pct, 'aiBoxPct');
+  const rawValidated = raw.validatedBoxPct ?? raw.validated_box_pct;
+  const validatedBoxPct = rawValidated ? normalizeBoxPct(rawValidated, 'validatedBoxPct') : null;
+  const rawStatus = String(raw.status || 'unvalidated').trim().toLowerCase();
+  const status = WORD_VALIDATION_STATUSES.has(rawStatus) ? rawStatus : 'unvalidated';
+  const bookMeta = BOOK_BY_ID.get(bookId);
+  const bookName = String(raw.bookName ?? raw.book_name ?? bookMeta?.name ?? bookId).trim().slice(0, 64);
+  const imagePath = String(raw.imagePath ?? raw.image_path ?? '').trim().slice(0, 512);
+  if (!imagePath) {
+    const err = new Error(`imagePath is required for ${wordKey}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const origWord = String(raw.origWord ?? raw.orig_word ?? raw.orig ?? '').trim().slice(0, 256);
+  if (!origWord) {
+    const err = new Error(`origWord is required for ${wordKey}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return {
+    wordKey,
+    manuscriptId,
+    manuscriptName: String(raw.manuscriptName ?? raw.manuscript_name ?? manuscriptId).trim().slice(0, 140),
+    siglum: String(raw.siglum || '').trim().slice(0, 96),
+    dateDisplay: String(raw.dateDisplay ?? raw.date_display ?? '').trim().slice(0, 64),
+    language: String(raw.language || 'Hebrew').trim().slice(0, 48),
+    folio: String(raw.folio || '').trim().slice(0, 160),
+    imagePath,
+    imageWidth: Math.max(100, Math.round(Number(raw.imageWidth ?? raw.image_width ?? 1200) || 1200)),
+    imageHeight: Math.max(100, Math.round(Number(raw.imageHeight ?? raw.image_height ?? 800) || 800)),
+    bookId,
+    bookName,
+    chapter,
+    verse,
+    wordIdx: safeWordIdx,
+    origWord,
+    ancientWord: String(raw.ancientWord ?? raw.ancient_word ?? raw.ancient ?? '').trim().slice(0, 256),
+    translit: String(raw.translit || '').trim().slice(0, 256),
+    gloss: String(raw.gloss || '').trim().slice(0, 320),
+    fullVerseEn: String(raw.fullVerseEn ?? raw.full_verse_en ?? '').trim().slice(0, 2000),
+    englishPhrase: String(raw.englishPhrase ?? raw.english_phrase ?? '').trim().slice(0, 320),
+    precisionSource: String(raw.precisionSource ?? raw.precision_source ?? 'ai').trim().slice(0, 64),
+    aiBoxPctJson: JSON.stringify(aiBoxPct),
+    validatedBoxPctJson:
+      validatedBoxPct
+        ? JSON.stringify(validatedBoxPct)
+        : status === 'validated'
+          ? JSON.stringify(aiBoxPct)
+          : null,
+    status,
+    validatedBy: raw.validatedBy ?? raw.validated_by ?? (status === 'validated' ? 'initial_verified_seed' : null),
+    validatedAt:
+      raw.validatedAt ?? raw.validated_at ?? (status === 'validated' ? now : null),
+    createdAt: Number(raw.createdAt ?? raw.created_at ?? now) || now,
+    updatedAt: Number(raw.updatedAt ?? raw.updated_at ?? now) || now,
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const cors = getCorsHeaders(request, env);
@@ -2877,6 +3274,658 @@ export default {
           consensusPoints,
           bestIoU: Number(bestIoU.toFixed(3)),
           priorBoxes,
+        });
+      }
+
+      // ======================================================================
+      // Unified Manuscript Word-Box Validation Endpoints
+      // ======================================================================
+
+      // GET /api/validations/daily?day=YYYY-MM-DD&excludeKeys=...
+      if (request.method === 'GET' && pathname === '/api/validations/daily') {
+        const dayParam = String(url.searchParams.get('day') || '').trim();
+        const day = /^\d{4}-\d{2}-\d{2}$/.test(dayParam)
+          ? dayParam
+          : new Date().toISOString().slice(0, 10);
+        const editionNumber = Math.max(
+          1,
+          Math.floor(
+            (Date.parse(`${day}T00:00:00Z`) - Date.parse('2026-12-11T00:00:00Z')) /
+              86_400_000
+          ) + 1
+        );
+        const excludeRaw = String(url.searchParams.get('excludeKeys') || '').trim();
+        const excludeKeys = new Set(
+          excludeRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
+
+        const [validatedRes, candidateRes, poolStats] = await Promise.all([
+          db
+            .prepare(
+              `SELECT * FROM word_validations WHERE status = 'validated' ORDER BY word_key ASC`
+            )
+            .all(),
+          db
+            .prepare(
+              `SELECT * FROM word_validations WHERE status IN ('unvalidated', 'pending_consensus') ORDER BY word_key ASC LIMIT 600`
+            )
+            .all(),
+          getValidationPoolStats(db),
+        ]);
+
+        const validatedRows = (validatedRes?.results || []).map(hydrateWordValidationRow);
+        const candidateRows = (candidateRes?.results || []).map(hydrateWordValidationRow);
+
+        const timedStops = selectDailyTimedStops(validatedRows, day);
+        const bonusWords = selectDailyBonusWords(candidateRows, day, excludeKeys, 10);
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          day,
+          editionNumber,
+          timedStops,
+          bonusWords,
+          poolStats,
+        });
+      }
+
+      // GET /api/validations/pool?status=...&manuscript=...&book=...&search=...&limit=50&offset=0
+      if (request.method === 'GET' && pathname === '/api/validations/pool') {
+        const statusParam = String(url.searchParams.get('status') || 'all').trim().toLowerCase();
+        const manuscriptParam = String(url.searchParams.get('manuscript') || '').trim();
+        const bookParam = String(url.searchParams.get('book') || '').trim();
+        const searchParam = String(url.searchParams.get('search') || '').trim().toLowerCase();
+        const limit = Math.max(
+          1,
+          Math.min(200, Number.parseInt(String(url.searchParams.get('limit') || '50'), 10) || 50)
+        );
+        const offset = Math.max(
+          0,
+          Number.parseInt(String(url.searchParams.get('offset') || '0'), 10) || 0
+        );
+
+        const clauses = [];
+        const params = [];
+
+        if (statusParam && statusParam !== 'all') {
+          if (!WORD_VALIDATION_STATUSES.has(statusParam)) {
+            return jsonResponse(request, env, 400, {
+              ok: false,
+              error: `Invalid status; expected one of ${Array.from(WORD_VALIDATION_STATUSES).join(', ')}, all`,
+            });
+          }
+          clauses.push(`status = ?`);
+          params.push(statusParam);
+        }
+        if (manuscriptParam && manuscriptParam !== 'all') {
+          clauses.push(`manuscript_id = ?`);
+          params.push(manuscriptParam);
+        }
+        if (bookParam && bookParam !== 'all') {
+          clauses.push(`book_id = ?`);
+          params.push(normalizeBookId(bookParam));
+        }
+        if (searchParam) {
+          const like = `%${searchParam}%`;
+          clauses.push(
+            `(LOWER(word_key) LIKE ? OR LOWER(book_name) LIKE ? OR LOWER(manuscript_name) LIKE ? OR LOWER(orig_word) LIKE ? OR LOWER(ancient_word) LIKE ? OR LOWER(translit) LIKE ? OR LOWER(gloss) LIKE ? OR LOWER(full_verse_en) LIKE ? OR LOWER(folio) LIKE ?)`
+          );
+          params.push(like, like, like, like, like, like, like, like, like);
+        }
+
+        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+        const orderBy =
+          statusParam === 'pending_consensus'
+            ? `ORDER BY no_votes DESC, yes_votes DESC, updated_at DESC, word_key ASC`
+            : `ORDER BY updated_at DESC, word_key ASC`;
+
+        const [countRow, itemsRes, poolStats, msRes] = await Promise.all([
+          db
+            .prepare(`SELECT COUNT(*) AS c FROM word_validations ${where}`)
+            .bind(...params)
+            .first(),
+          db
+            .prepare(`SELECT * FROM word_validations ${where} ${orderBy} LIMIT ? OFFSET ?`)
+            .bind(...params, limit, offset)
+            .all(),
+          getValidationPoolStats(db),
+          db
+            .prepare(
+              `SELECT
+                manuscript_id,
+                MAX(manuscript_name) AS manuscript_name,
+                COUNT(*) AS count,
+                SUM(CASE WHEN status = 'validated' THEN 1 ELSE 0 END) AS validated_count,
+                SUM(CASE WHEN status = 'unvalidated' THEN 1 ELSE 0 END) AS unvalidated_count,
+                SUM(CASE WHEN status = 'pending_consensus' THEN 1 ELSE 0 END) AS pending_count,
+                SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected_count
+              FROM word_validations
+              GROUP BY manuscript_id
+              ORDER BY count DESC`
+            )
+            .all(),
+        ]);
+
+        const items = (itemsRes?.results || []).map(hydrateWordValidationRow);
+        const manuscripts = (msRes?.results || []).map((r) => ({
+          manuscriptId: r.manuscript_id,
+          manuscriptName: r.manuscript_name,
+          count: Number(r.count || 0),
+          validatedCount: Number(r.validated_count || 0),
+          unvalidatedCount: Number(r.unvalidated_count || 0),
+          pendingCount: Number(r.pending_count || 0),
+          rejectedCount: Number(r.rejected_count || 0),
+        }));
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          items,
+          total: Number(countRow?.c || 0),
+          limit,
+          offset,
+          poolStats,
+          manuscripts,
+        });
+      }
+
+      // GET /api/validations/word?key=... OR ?book=...&chapter=...&verse=...&manuscript=...
+      if (request.method === 'GET' && pathname === '/api/validations/word') {
+        const key = String(url.searchParams.get('key') || '').trim();
+        const bookRaw = String(url.searchParams.get('book') || '').trim();
+        const chRaw = url.searchParams.get('chapter');
+        const vRaw = url.searchParams.get('verse');
+        const msRaw = String(url.searchParams.get('manuscript') || '').trim();
+
+        let res;
+        if (key) {
+          res = await db
+            .prepare(`SELECT * FROM word_validations WHERE word_key = ?`)
+            .bind(key)
+            .all();
+        } else if (bookRaw && chRaw && vRaw) {
+          const bookId = normalizeBookId(bookRaw);
+          const chapter = Number.parseInt(String(chRaw), 10);
+          const verse = Number.parseInt(String(vRaw), 10);
+          if (!Number.isInteger(chapter) || chapter < 1 || !Number.isInteger(verse) || verse < 1) {
+            return jsonResponse(request, env, 400, {
+              ok: false,
+              error: 'chapter and verse must be positive integers',
+            });
+          }
+          if (msRaw) {
+            res = await db
+              .prepare(
+                `SELECT * FROM word_validations WHERE book_id = ? AND chapter = ? AND verse = ? AND manuscript_id = ? ORDER BY word_idx ASC`
+              )
+              .bind(bookId, chapter, verse, msRaw)
+              .all();
+          } else {
+            res = await db
+              .prepare(
+                `SELECT * FROM word_validations WHERE book_id = ? AND chapter = ? AND verse = ? ORDER BY manuscript_id ASC, word_idx ASC`
+              )
+              .bind(bookId, chapter, verse)
+              .all();
+          }
+        } else {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'Provide key or book, chapter, and verse query parameters',
+          });
+        }
+
+        const items = (res?.results || []).map(hydrateWordValidationRow);
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          items,
+          item: items[0] || null,
+        });
+      }
+
+      // POST /api/validations/vote
+      if (request.method === 'POST' && pathname === '/api/validations/vote') {
+        const body = await readJsonLimited(request, 128 * 1024);
+        const wordKey = String(body?.wordKey ?? body?.word_key ?? '').trim().slice(0, 200);
+        const verdict = String(body?.verdict || '').trim().toLowerCase();
+        const voterUid =
+          String(body?.voterUid ?? body?.voter_uid ?? body?.anonUserId ?? 'anon')
+            .trim()
+            .slice(0, 128) || 'anon';
+        const rawSource = String(body?.source || 'bonus_sprint').trim().toLowerCase();
+        const source = WORD_VALIDATION_SOURCES.has(rawSource) ? rawSource : 'bonus_sprint';
+        const isSuperUser = isSuperUserRequest(request, env, body);
+        const voterRole = isSuperUser ? 'super_user' : 'user';
+
+        if (!wordKey) {
+          return jsonResponse(request, env, 400, { ok: false, error: 'wordKey is required' });
+        }
+        if (!WORD_VALIDATION_VERDICTS.has(verdict)) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: `Invalid verdict; expected one of ${Array.from(WORD_VALIDATION_VERDICTS).join(', ')}`,
+          });
+        }
+
+        let proposedBoxPct = null;
+        if (verdict === 'fix') {
+          proposedBoxPct = normalizeBoxPct(
+            body?.proposedBoxPct ?? body?.proposed_box_pct,
+            'proposedBoxPct'
+          );
+        }
+
+        const now = Date.now();
+        let row = await db
+          .prepare(`SELECT * FROM word_validations WHERE word_key = ?`)
+          .bind(wordKey)
+          .first();
+
+        if (!row) {
+          if (!body?.wordMeta || typeof body.wordMeta !== 'object') {
+            return jsonResponse(request, env, 404, {
+              ok: false,
+              error: `Word "${wordKey}" not found; include wordMeta to register on demand`,
+            });
+          }
+          const parts = wordKey.split(':');
+          const metaInput = {
+            ...body.wordMeta,
+            wordKey,
+            manuscriptId:
+              body.wordMeta.manuscriptId ?? body.wordMeta.manuscript_id ?? parts[0],
+            bookId: body.wordMeta.bookId ?? body.wordMeta.book_id ?? parts[1],
+            chapter: Number(body.wordMeta.chapter ?? parts[2]),
+            verse: Number(body.wordMeta.verse ?? parts[3]),
+            wordIdx: Number(body.wordMeta.wordIdx ?? body.wordMeta.word_idx ?? parts[4] ?? 0),
+            status: 'unvalidated',
+          };
+          const rec = normalizeValidationRecordInput(metaInput, now);
+          await db
+            .prepare(
+              `INSERT INTO word_validations (
+                word_key, manuscript_id, manuscript_name, siglum, date_display, language, folio,
+                image_path, image_width, image_height, book_id, book_name, chapter, verse, word_idx,
+                orig_word, ancient_word, translit, gloss, full_verse_en, english_phrase, precision_source,
+                ai_box_pct_json, validated_box_pct_json, status, yes_votes, no_votes, damaged_votes,
+                proposals_json, validated_by, validated_at, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '[]', ?, ?, ?, ?)
+              ON CONFLICT(word_key) DO NOTHING`
+            )
+            .bind(
+              rec.wordKey,
+              rec.manuscriptId,
+              rec.manuscriptName,
+              rec.siglum,
+              rec.dateDisplay,
+              rec.language,
+              rec.folio,
+              rec.imagePath,
+              rec.imageWidth,
+              rec.imageHeight,
+              rec.bookId,
+              rec.bookName,
+              rec.chapter,
+              rec.verse,
+              rec.wordIdx,
+              rec.origWord,
+              rec.ancientWord,
+              rec.translit,
+              rec.gloss,
+              rec.fullVerseEn,
+              rec.englishPhrase,
+              rec.precisionSource,
+              rec.aiBoxPctJson,
+              null,
+              'unvalidated',
+              null,
+              null,
+              now,
+              now
+            )
+            .run();
+          row = await db
+            .prepare(`SELECT * FROM word_validations WHERE word_key = ?`)
+            .bind(wordKey)
+            .first();
+        }
+
+        const existingVote = await db
+          .prepare(
+            `SELECT id FROM word_validation_votes WHERE word_key = ? AND voter_uid = ? LIMIT 1`
+          )
+          .bind(wordKey, voterUid)
+          .first();
+
+        const proposedJson = proposedBoxPct ? JSON.stringify(proposedBoxPct) : null;
+        if (existingVote?.id) {
+          await db
+            .prepare(
+              `UPDATE word_validation_votes
+               SET voter_role = ?, verdict = ?, proposed_box_pct_json = ?, source = ?, created_at = ?
+               WHERE id = ?`
+            )
+            .bind(voterRole, verdict, proposedJson, source, now, existingVote.id)
+            .run();
+        } else {
+          const voteId = `wv_${now}_${randomHex(4)}`;
+          await db
+            .prepare(
+              `INSERT INTO word_validation_votes (
+                id, word_key, voter_uid, voter_role, verdict, proposed_box_pct_json, source, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(voteId, wordKey, voterUid, voterRole, verdict, proposedJson, source, now)
+            .run();
+        }
+
+        const allVotesRes = await db
+          .prepare(
+            `SELECT voter_uid, voter_role, verdict, proposed_box_pct_json, created_at
+             FROM word_validation_votes
+             WHERE word_key = ?
+             ORDER BY created_at ASC`
+          )
+          .bind(wordKey)
+          .all();
+
+        let yesVotes = 0;
+        let noVotes = 0;
+        let damagedVotes = 0;
+        const proposals = [];
+        for (const v of allVotesRes?.results || []) {
+          if (v.verdict === 'yes') yesVotes += 1;
+          else if (v.verdict === 'fix') {
+            noVotes += 1;
+            const parsedBox = safeJsonParse(v.proposed_box_pct_json, null);
+            if (parsedBox) {
+              proposals.push({
+                voter_uid: v.voter_uid,
+                box: parsedBox,
+                ts: Number(v.created_at || now),
+              });
+            }
+          } else if (v.verdict === 'damaged') {
+            damagedVotes += 1;
+          }
+        }
+
+        const aiBoxPct = safeJsonParse(row.ai_box_pct_json, null);
+        const existingValidatedBox = safeJsonParse(row.validated_box_pct_json, null);
+
+        let nextStatus = row.status;
+        let nextValidatedBox = existingValidatedBox;
+        let nextValidatedBy = row.validated_by || null;
+        let nextValidatedAt = row.validated_at ? Number(row.validated_at) : null;
+        let promoted = false;
+        let xpEarned = 0;
+
+        if (isSuperUser) {
+          if (verdict === 'yes') {
+            nextStatus = 'validated';
+            nextValidatedBox = existingValidatedBox || aiBoxPct;
+            nextValidatedBy = 'super_user';
+            nextValidatedAt = now;
+            promoted = row.status !== 'validated';
+            xpEarned = 15;
+          } else if (verdict === 'fix') {
+            nextStatus = 'validated';
+            nextValidatedBox = proposedBoxPct;
+            nextValidatedBy = 'super_user';
+            nextValidatedAt = now;
+            promoted = row.status !== 'validated';
+            xpEarned = 25;
+          } else {
+            nextStatus = 'rejected';
+            nextValidatedBy = 'super_user';
+            nextValidatedAt = now;
+            xpEarned = 10;
+          }
+        } else {
+          if (verdict === 'yes') {
+            xpEarned = 15;
+            if (row.status !== 'validated' && row.status !== 'rejected') {
+              if (yesVotes >= 2 && noVotes === 0) {
+                nextStatus = 'validated';
+                nextValidatedBox = aiBoxPct;
+                nextValidatedBy = 'community_consensus';
+                nextValidatedAt = now;
+                promoted = true;
+              } else {
+                nextStatus = 'pending_consensus';
+              }
+            }
+          } else if (verdict === 'fix') {
+            xpEarned = 25;
+            const consensusBox = findConsensusFixBox(proposals);
+            if (consensusBox) {
+              nextStatus = 'validated';
+              nextValidatedBox = consensusBox;
+              nextValidatedBy = 'community_consensus';
+              nextValidatedAt = now;
+              promoted = row.status !== 'validated';
+            } else if (row.status !== 'validated' && row.status !== 'rejected') {
+              nextStatus = 'pending_consensus';
+            }
+          } else if (verdict === 'damaged' || verdict === 'reject') {
+            xpEarned = 10;
+            const effectiveDamaged =
+              verdict === 'reject' ? damagedVotes + 1 : damagedVotes;
+            if (effectiveDamaged >= 3 && row.status !== 'validated') {
+              nextStatus = 'rejected';
+              nextValidatedBy = 'community_consensus';
+              nextValidatedAt = now;
+            } else if (row.status === 'unvalidated') {
+              nextStatus = 'pending_consensus';
+            }
+          }
+        }
+
+        await db
+          .prepare(
+            `UPDATE word_validations
+             SET status = ?, yes_votes = ?, no_votes = ?, damaged_votes = ?,
+                 proposals_json = ?, validated_box_pct_json = ?,
+                 validated_by = ?, validated_at = ?, updated_at = ?
+             WHERE word_key = ?`
+          )
+          .bind(
+            nextStatus,
+            yesVotes,
+            noVotes,
+            damagedVotes,
+            JSON.stringify(proposals),
+            nextValidatedBox ? JSON.stringify(nextValidatedBox) : null,
+            nextValidatedBy,
+            nextValidatedAt,
+            now,
+            wordKey
+          )
+          .run();
+
+        const poolStats = await getValidationPoolStats(db);
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          wordKey,
+          status: nextStatus,
+          yesVotes,
+          noVotes,
+          damagedVotes,
+          proposals,
+          validatedBoxPct: nextValidatedBox,
+          validatedBy: nextValidatedBy,
+          xpEarned,
+          promoted,
+          voterRole,
+          poolStats,
+        });
+      }
+
+      // POST /api/validations/seed (Protected by Super-User auth)
+      if (request.method === 'POST' && pathname === '/api/validations/seed') {
+        const body = await readJsonLimited(request, 5 * 1024 * 1024);
+        if (!isSuperUserRequest(request, env, body)) {
+          return jsonResponse(request, env, 401, {
+            ok: false,
+            error: 'Unauthorized: valid Super-User key required',
+          });
+        }
+        const rawItems = Array.isArray(body?.items) ? body.items : [];
+        if (rawItems.length === 0) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'items array is required and must be non-empty',
+          });
+        }
+        const overwrite = Boolean(body?.overwrite);
+        const now = Date.now();
+        const records = rawItems.map((it) => normalizeValidationRecordInput(it, now));
+
+        const sql = overwrite
+          ? `INSERT INTO word_validations (
+              word_key, manuscript_id, manuscript_name, siglum, date_display, language, folio,
+              image_path, image_width, image_height, book_id, book_name, chapter, verse, word_idx,
+              orig_word, ancient_word, translit, gloss, full_verse_en, english_phrase, precision_source,
+              ai_box_pct_json, validated_box_pct_json, status, yes_votes, no_votes, damaged_votes,
+              proposals_json, validated_by, validated_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '[]', ?, ?, ?, ?)
+            ON CONFLICT(word_key) DO UPDATE SET
+              manuscript_name = excluded.manuscript_name,
+              siglum = excluded.siglum,
+              date_display = excluded.date_display,
+              language = excluded.language,
+              folio = excluded.folio,
+              image_path = excluded.image_path,
+              image_width = excluded.image_width,
+              image_height = excluded.image_height,
+              book_name = excluded.book_name,
+              orig_word = excluded.orig_word,
+              ancient_word = excluded.ancient_word,
+              translit = excluded.translit,
+              gloss = excluded.gloss,
+              full_verse_en = excluded.full_verse_en,
+              english_phrase = excluded.english_phrase,
+              precision_source = excluded.precision_source,
+              ai_box_pct_json = excluded.ai_box_pct_json,
+              validated_box_pct_json = excluded.validated_box_pct_json,
+              status = excluded.status,
+              validated_by = excluded.validated_by,
+              validated_at = excluded.validated_at,
+              updated_at = excluded.updated_at`
+          : `INSERT INTO word_validations (
+              word_key, manuscript_id, manuscript_name, siglum, date_display, language, folio,
+              image_path, image_width, image_height, book_id, book_name, chapter, verse, word_idx,
+              orig_word, ancient_word, translit, gloss, full_verse_en, english_phrase, precision_source,
+              ai_box_pct_json, validated_box_pct_json, status, yes_votes, no_votes, damaged_votes,
+              proposals_json, validated_by, validated_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, '[]', ?, ?, ?, ?)
+            ON CONFLICT(word_key) DO NOTHING`;
+
+        let inserted = 0;
+        const BATCH_SIZE = 40;
+        for (let i = 0; i < records.length; i += BATCH_SIZE) {
+          const slice = records.slice(i, i + BATCH_SIZE);
+          const stmts = slice.map((r) =>
+            db
+              .prepare(sql)
+              .bind(
+                r.wordKey,
+                r.manuscriptId,
+                r.manuscriptName,
+                r.siglum,
+                r.dateDisplay,
+                r.language,
+                r.folio,
+                r.imagePath,
+                r.imageWidth,
+                r.imageHeight,
+                r.bookId,
+                r.bookName,
+                r.chapter,
+                r.verse,
+                r.wordIdx,
+                r.origWord,
+                r.ancientWord,
+                r.translit,
+                r.gloss,
+                r.fullVerseEn,
+                r.englishPhrase,
+                r.precisionSource,
+                r.aiBoxPctJson,
+                r.validatedBoxPctJson,
+                r.status,
+                r.validatedBy,
+                r.validatedAt,
+                r.createdAt,
+                r.updatedAt
+              )
+          );
+          const results = await db.batch(stmts);
+          for (const res of results || []) {
+            inserted += Number(res?.meta?.changes || 0);
+          }
+        }
+
+        const poolStats = await getValidationPoolStats(db);
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          inserted,
+          total: records.length,
+          poolStats,
+        });
+      }
+
+      // GET /api/validations/export-patch
+      if (request.method === 'GET' && pathname === '/api/validations/export-patch') {
+        const res = await db
+          .prepare(
+            `SELECT * FROM word_validations
+             WHERE status = 'validated' AND validated_box_pct_json IS NOT NULL
+             ORDER BY book_id ASC, chapter ASC, verse ASC, word_idx ASC`
+          )
+          .all();
+
+        const patches = [];
+        for (const row of res?.results || []) {
+          const item = hydrateWordValidationRow(row);
+          if (boxesDifferPct(item.aiBoxPct, item.validatedBoxPct)) {
+            const w = item.imageWidth || 1200;
+            const h = item.imageHeight || 800;
+            patches.push({
+              wordKey: item.wordKey,
+              manuscriptId: item.manuscriptId,
+              bookId: item.bookId,
+              bookName: item.bookName,
+              chapter: item.chapter,
+              verse: item.verse,
+              wordIdx: item.wordIdx,
+              origWord: item.origWord,
+              folio: item.folio,
+              imagePath: item.imagePath,
+              imageWidth: w,
+              imageHeight: h,
+              oldBoxPct: item.aiBoxPct,
+              newBoxPct: item.validatedBoxPct,
+              newBoxPx: {
+                x: Math.round((item.validatedBoxPct.x / 100) * w),
+                y: Math.round((item.validatedBoxPct.y / 100) * h),
+                w: Math.round((item.validatedBoxPct.w / 100) * w),
+                h: Math.round((item.validatedBoxPct.h / 100) * h),
+              },
+              validatedBy: item.validatedBy,
+              validatedAt: item.validatedAt,
+            });
+          }
+        }
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          count: patches.length,
+          generatedAt: new Date().toISOString(),
+          patches,
         });
       }
 
