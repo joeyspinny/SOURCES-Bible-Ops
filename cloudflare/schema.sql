@@ -220,6 +220,12 @@ CREATE TABLE IF NOT EXISTS word_validations (
   no_votes INTEGER NOT NULL DEFAULT 0,
   damaged_votes INTEGER NOT NULL DEFAULT 0,
   proposals_json TEXT NOT NULL DEFAULT '[]',
+  latest_proposal_box_pct_json TEXT,
+  latest_proposal_by_uid TEXT,
+  latest_proposal_by_name TEXT,
+  latest_proposal_at INTEGER,
+  confirmed_by_names_json TEXT NOT NULL DEFAULT '[]',
+  campaign_slug TEXT,
   validated_by TEXT,
   validated_at INTEGER,
   created_at INTEGER NOT NULL,
@@ -229,11 +235,13 @@ CREATE TABLE IF NOT EXISTS word_validations (
 CREATE INDEX IF NOT EXISTS idx_word_validations_status_ms ON word_validations(status, manuscript_id);
 CREATE INDEX IF NOT EXISTS idx_word_validations_ref ON word_validations(book_id, chapter, verse);
 CREATE INDEX IF NOT EXISTS idx_word_validations_status_updated ON word_validations(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_word_validations_campaign ON word_validations(campaign_slug, status);
 
 CREATE TABLE IF NOT EXISTS word_validation_votes (
   id TEXT PRIMARY KEY,
   word_key TEXT NOT NULL,
   voter_uid TEXT NOT NULL,
+  contributor_name TEXT,
   voter_role TEXT NOT NULL DEFAULT 'user',
   verdict TEXT NOT NULL,
   proposed_box_pct_json TEXT,
@@ -242,4 +250,18 @@ CREATE TABLE IF NOT EXISTS word_validation_votes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_word_validation_votes_key_uid ON word_validation_votes(word_key, voter_uid);
+CREATE INDEX IF NOT EXISTS idx_word_validation_votes_created ON word_validation_votes(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS contributors (
+  voter_uid TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  verifications_count INTEGER NOT NULL DEFAULT 0,
+  proposals_count INTEGER NOT NULL DEFAULT 0,
+  confirmations_count INTEGER NOT NULL DEFAULT 0,
+  xp INTEGER NOT NULL DEFAULT 0,
+  last_campaign TEXT,
+  updated_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_contributors_xp ON contributors(xp DESC, verifications_count DESC, updated_at ASC);

@@ -945,7 +945,9 @@ async function runTests() {
       },
     });
     const vFix1Json = await vFix1.json();
-    assert.equal(vFix1Json.status, 'pending_consensus');
+    assert.equal(vFix1Json.status, 'proposed');
+    assert.equal(vFix1Json.displayState, 'proposed');
+    assert.deepEqual(vFix1Json.displayBoxPct, { x: 40, y: 30, w: 10, h: 4 });
     assert.equal(vFix1Json.noVotes, 1);
     assert.equal(vFix1Json.xpEarned, 25);
 
@@ -1091,7 +1093,8 @@ async function runTests() {
     });
     assert.equal(toggleFixRes.status, 200);
     const toggleFixJson = await toggleFixRes.json();
-    assert.equal(toggleFixJson.status, 'pending_consensus');
+    assert.equal(toggleFixJson.status, 'proposed');
+    assert.equal(toggleFixJson.displayState, 'proposed');
     assert.equal(toggleFixJson.yesVotes, 0);
     assert.equal(toggleFixJson.noVotes, 1);
     assert.equal(toggleFixJson.flagged, true);
@@ -1270,6 +1273,302 @@ async function runTests() {
       assert.ok(new Set(d1.timedStops.map((s) => s.bookId)).size >= 2, 'Day 1 should diversify books');
     } finally {
       db2.sqlite.close();
+    }
+
+    // 12. Civic Campaigns, 1st-Person Proposal Default Visibility, 2nd-Witness Instant Promotion & Leaderboard
+    const db3 = createMockD1();
+    const env3 = { ...env, DB: db3 };
+    const call3 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+        env3,
+        ctx
+      );
+
+    try {
+      // Seed real campaign words across all 4 campaigns
+      const campaignSeedItems = [
+        {
+          wordKey: '1qisa-a:isaiah:9:6:0',
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll',
+          language: 'Hebrew',
+          imagePath: '/images/dss/1qisa-a/col_08.jpg',
+          bookId: 'isaiah',
+          chapter: 9,
+          verse: 6,
+          wordIdx: 0,
+          origWord: 'כי',
+          gloss: 'For',
+          fullVerseEn: 'For unto us a child is born',
+          aiBoxPct: { x: 60, y: 20, w: 4, h: 2 },
+        },
+        {
+          wordKey: '1qisa-a:isaiah:9:6:1',
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll',
+          language: 'Hebrew',
+          imagePath: '/images/dss/1qisa-a/col_08.jpg',
+          bookId: 'isaiah',
+          chapter: 9,
+          verse: 6,
+          wordIdx: 1,
+          origWord: 'ילד',
+          gloss: 'a child',
+          fullVerseEn: 'For unto us a child is born',
+          aiBoxPct: { x: 52, y: 20, w: 5, h: 2 },
+        },
+        {
+          wordKey: 'codex-vaticanus:john:1:1:4',
+          manuscriptId: 'codex-vaticanus',
+          manuscriptName: 'Codex Vaticanus',
+          language: 'Greek',
+          imagePath: '/images/vaticanus/p_1349.jpg',
+          bookId: 'john',
+          chapter: 1,
+          verse: 1,
+          wordIdx: 4,
+          origWord: 'λόγος',
+          gloss: 'Word',
+          fullVerseEn: 'In the beginning was the Word',
+          aiBoxPct: { x: 30, y: 40, w: 6, h: 2 },
+        },
+        {
+          wordKey: '4qgen-g:genesis:1:1:0',
+          manuscriptId: '4qgen-g',
+          manuscriptName: '4QGenesis-g',
+          language: 'Hebrew',
+          imagePath: '/images/manuscripts/4qgen-g.jpg',
+          bookId: 'genesis',
+          chapter: 1,
+          verse: 1,
+          wordIdx: 0,
+          origWord: 'בראשית',
+          gloss: 'In the beginning',
+          fullVerseEn: 'In the beginning God created the heavens and the earth.',
+          aiBoxPct: { x: 15, y: 18, w: 12, h: 5 },
+        },
+        {
+          wordKey: 'leningrad-codex:psalms:23:1:3',
+          manuscriptId: 'leningrad-codex',
+          manuscriptName: 'Leningrad Codex',
+          language: 'Hebrew',
+          imagePath: '/images/leningrad/folio_372r.jpg',
+          bookId: 'psalms',
+          chapter: 23,
+          verse: 1,
+          wordIdx: 3,
+          origWord: 'רֹעִי',
+          gloss: 'my shepherd',
+          fullVerseEn: 'The LORD is my shepherd; I shall not want.',
+          aiBoxPct: { x: 44, y: 31, w: 6, h: 2.2 },
+        },
+        {
+          wordKey: 'codex-sinaiticus:matthew:5:3:0',
+          manuscriptId: 'codex-sinaiticus',
+          manuscriptName: 'Codex Sinaiticus',
+          language: 'Greek',
+          imagePath: '/images/sinaiticus/folio_202r.jpg',
+          bookId: 'matthew',
+          chapter: 5,
+          verse: 3,
+          wordIdx: 0,
+          origWord: 'μακάριοι',
+          gloss: 'Blessed',
+          fullVerseEn: 'Blessed are the poor in spirit',
+          aiBoxPct: { x: 22, y: 26, w: 8, h: 2 },
+        },
+      ];
+
+      const cSeedRes = await call3('/api/validations/seed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: { items: campaignSeedItems },
+      });
+      assert.equal(cSeedRes.status, 200);
+
+      // 12a. Zero-auth Contributor Profile validation & upsert
+      const badProfRes = await call3('/api/contributors/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { voterUid: 'u_hannah', displayName: 'A' },
+      });
+      assert.equal(badProfRes.status, 400);
+
+      const hannahProfRes = await call3('/api/contributors/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { voterUid: 'u_hannah', displayName: '  Hannah <script>M.  ' },
+      });
+      assert.equal(hannahProfRes.status, 200);
+      const hannahProf = await hannahProfRes.json();
+      assert.equal(hannahProf.ok, true);
+      assert.equal(hannahProf.profile.displayName, 'Hannah scriptM.');
+      assert.equal(hannahProf.profile.xp, 0);
+      assert.equal(hannahProf.profile.rank, 1);
+
+      // Clean name update
+      await call3('/api/contributors/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { voterUid: 'u_hannah', displayName: 'Hannah M.' },
+      });
+
+      // 12b. Rule A: 1st Person Proposes a Fix -> immediately visible as displayBoxPct & displayState='proposed'
+      const proposalBox = { x: 51.2, y: 19.4, w: 6.4, h: 2.5 };
+      const propVoteRes = await call3('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          wordKey: '1qisa-a:isaiah:9:6:1',
+          verdict: 'fix',
+          proposedBoxPct: proposalBox,
+          voterUid: 'u_hannah',
+          contributorName: 'Hannah M.',
+          source: 'campaign',
+        },
+      });
+      assert.equal(propVoteRes.status, 200);
+      const propVoteJson = await propVoteRes.json();
+      assert.equal(propVoteJson.status, 'proposed');
+      assert.equal(propVoteJson.displayState, 'proposed');
+      assert.deepEqual(propVoteJson.displayBoxPct, proposalBox);
+      assert.equal(propVoteJson.proposedByName, 'Hannah M.');
+      assert.equal(propVoteJson.proposedByUid, 'u_hannah');
+      assert.equal(propVoteJson.needsSecondWitness, true);
+      assert.equal(propVoteJson.contributor.proposalsCount, 1);
+      assert.equal(propVoteJson.contributor.verificationsCount, 1);
+      assert.equal(propVoteJson.contributor.xp, 25);
+
+      // Next reader querying GET /api/validations/word sees proposed box by default!
+      const wordReaderRes = await call3('/api/validations/word?book=isaiah&chapter=9&verse=6&voterUid=u_joey');
+      assert.equal(wordReaderRes.status, 200);
+      const wordReaderJson = await wordReaderRes.json();
+      const childWord = wordReaderJson.items.find((w) => w.wordKey === '1qisa-a:isaiah:9:6:1');
+      assert.ok(childWord);
+      assert.equal(childWord.status, 'proposed');
+      assert.equal(childWord.displayState, 'proposed');
+      assert.deepEqual(childWord.displayBoxPct, proposalBox);
+      assert.deepEqual(childWord.effectiveBoxPct, proposalBox);
+      assert.equal(childWord.proposedByName, 'Hannah M.');
+      assert.equal(childWord.proposedByUid, 'u_hannah');
+      assert.equal(childWord.needsSecondWitness, true);
+
+      // Next reader (Joey S.) sees proposed word FIRST in GET /api/campaigns/advent-nativity queue
+      const campDetailBefore = await (
+        await call3('/api/campaigns/advent-nativity?voterUid=u_joey')
+      ).json();
+      assert.equal(campDetailBefore.ok, true);
+      assert.equal(campDetailBefore.campaign.slug, 'advent-nativity');
+      assert.equal(campDetailBefore.campaign.proposedWords, 1);
+      assert.equal(campDetailBefore.campaign.confirmedWords, 0);
+      assert.equal(campDetailBefore.queue.length, 3);
+      assert.equal(
+        campDetailBefore.queue[0].wordKey,
+        '1qisa-a:isaiah:9:6:1',
+        'Proposed word awaiting 2nd witness must be prioritized FIRST in queue'
+      );
+
+      // Proposer herself (Hannah) does NOT get her own proposed word back in her queue
+      const campDetailHannah = await (
+        await call3('/api/campaigns/advent-nativity?voterUid=u_hannah')
+      ).json();
+      assert.ok(
+        campDetailHannah.queue.every((q) => q.wordKey !== '1qisa-a:isaiah:9:6:1'),
+        'Proposer must not see her own proposal in her verification queue'
+      );
+
+      // 12c. Rule B: 2nd distinct person (Joey S.) clicks 'yes' on proposal -> INSTANT PROMOTION!
+      const confirmPropRes = await call3('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          wordKey: '1qisa-a:isaiah:9:6:1',
+          verdict: 'yes',
+          voterUid: 'u_joey',
+          contributorName: 'Joey S.',
+          source: 'campaign',
+        },
+      });
+      assert.equal(confirmPropRes.status, 200);
+      const confirmPropJson = await confirmPropRes.json();
+      assert.equal(confirmPropJson.status, 'validated');
+      assert.equal(confirmPropJson.displayState, 'validated');
+      assert.equal(confirmPropJson.promoted, true);
+      assert.equal(confirmPropJson.validatedBy, 'community_consensus');
+      assert.deepEqual(confirmPropJson.validatedBoxPct, proposalBox);
+      assert.deepEqual(confirmPropJson.displayBoxPct, proposalBox);
+      assert.deepEqual(confirmPropJson.confirmedByNames, ['Hannah M.', 'Joey S.']);
+      assert.equal(confirmPropJson.needsSecondWitness, false);
+      assert.equal(confirmPropJson.flagged, false);
+      assert.equal(confirmPropJson.contributor.confirmationsCount, 1);
+      assert.equal(confirmPropJson.contributor.xp, 15);
+
+      // 12d. Rule B: AI box confirmation (1st yes -> pending_consensus, 2nd yes -> validated with both names)
+      const aiYes1 = await (
+        await call3('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: 'codex-vaticanus:john:1:1:4',
+            verdict: 'yes',
+            voterUid: 'u_hannah',
+            source: 'campaign',
+          },
+        })
+      ).json();
+      assert.equal(aiYes1.status, 'pending_consensus');
+      assert.equal(aiYes1.needsSecondWitness, true);
+      assert.equal(aiYes1.promoted, false);
+
+      const aiYes2 = await (
+        await call3('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: 'codex-vaticanus:john:1:1:4',
+            verdict: 'yes',
+            voterUid: 'u_joey',
+            source: 'campaign',
+          },
+        })
+      ).json();
+      assert.equal(aiYes2.status, 'validated');
+      assert.equal(aiYes2.promoted, true);
+      assert.equal(aiYes2.validatedBy, 'community_consensus');
+      assert.deepEqual(aiYes2.confirmedByNames, ['Hannah M.', 'Joey S.']);
+      assert.equal(aiYes2.needsSecondWitness, false);
+
+      // 12e. GET /api/campaigns returns all 4 campaigns, leaderboard, and activity
+      const campsRes = await call3('/api/campaigns');
+      assert.equal(campsRes.status, 200);
+      const campsJson = await campsRes.json();
+      assert.equal(campsJson.ok, true);
+      assert.equal(campsJson.campaigns.length, 4);
+      const advent = campsJson.campaigns.find((c) => c.slug === 'advent-nativity');
+      assert.ok(advent);
+      assert.equal(advent.featured, true);
+      assert.equal(advent.totalWords, 3);
+      assert.equal(advent.confirmedWords, 2);
+      assert.equal(advent.contributorCount, 2);
+      assert.equal(campsJson.leaderboard.length, 2);
+      assert.equal(campsJson.leaderboard[0].displayName, 'Hannah M.');
+      assert.equal(campsJson.leaderboard[0].xp, 40);
+      assert.equal(campsJson.leaderboard[1].displayName, 'Joey S.');
+      assert.equal(campsJson.leaderboard[1].xp, 30);
+      assert.equal(campsJson.activity.length, 4);
+      assert.ok(campsJson.activity.some((a) => a.message.includes('Hannah M.')));
+      assert.ok(campsJson.activity.some((a) => a.message.includes('Joey S.')));
+
+      // Unknown campaign returns 404
+      const missingCamp = await call3('/api/campaigns/nonexistent-campaign');
+      assert.equal(missingCamp.status, 404);
+    } finally {
+      db3.sqlite.close();
     }
 
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
