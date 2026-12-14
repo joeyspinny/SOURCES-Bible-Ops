@@ -213,6 +213,11 @@ CREATE TABLE IF NOT EXISTS word_validations (
   full_verse_en TEXT NOT NULL DEFAULT '',
   english_phrase TEXT NOT NULL DEFAULT '',
   precision_source TEXT NOT NULL DEFAULT 'ai',
+  neural_confidence REAL,
+  moe_tier TEXT NOT NULL DEFAULT 'dss_cv_ocr',
+  exception_reason TEXT,
+  spix_word_id TEXT,
+  aligner_method TEXT,
   ai_box_pct_json TEXT NOT NULL,
   validated_box_pct_json TEXT,
   status TEXT NOT NULL DEFAULT 'unvalidated',
@@ -236,6 +241,7 @@ CREATE INDEX IF NOT EXISTS idx_word_validations_status_ms ON word_validations(st
 CREATE INDEX IF NOT EXISTS idx_word_validations_ref ON word_validations(book_id, chapter, verse);
 CREATE INDEX IF NOT EXISTS idx_word_validations_status_updated ON word_validations(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_word_validations_campaign ON word_validations(campaign_slug, status);
+CREATE INDEX IF NOT EXISTS idx_word_validations_campaign_tier ON word_validations(campaign_slug, moe_tier, status);
 
 CREATE TABLE IF NOT EXISTS word_validation_votes (
   id TEXT PRIMARY KEY,

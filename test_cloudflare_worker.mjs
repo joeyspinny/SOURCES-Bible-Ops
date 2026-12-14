@@ -1571,6 +1571,372 @@ async function runTests() {
       db3.sqlite.close();
     }
 
+    // 13. scripture-pixels v1.1.0 + Kraken CTC: 3-Layer Stats, Exception-First Queue, 1-Tap Approve-Verse & .spix.json Patch Export
+    const db4 = createMockD1();
+    const env4 = { ...env, DB: db4 };
+    const call4 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+        env4,
+        ctx
+      );
+
+    try {
+      const spixSeedItems = [
+        // Jonah 1:1 -> 2 clean tier1_consensus + 1 tier2_needs_review + 1 tier3_approximate
+        {
+          wordKey: 'leningrad-codex:jonah:1:1:0',
+          manuscriptId: 'leningrad-codex',
+          manuscriptName: 'Leningrad Codex (B19A)',
+          language: 'Hebrew',
+          folio: '312v',
+          imagePath: '/images/leningrad/folio_312v.jpg',
+          bookId: 'jonah',
+          chapter: 1,
+          verse: 1,
+          wordIdx: 0,
+          origWord: 'וַֽיְהִי֙',
+          ancientWord: 'ויהי',
+          gloss: 'And it came',
+          fullVerseEn: 'Now the word of the LORD came to Jonah the son of Amittai, saying,',
+          precisionSource: 'kraken-ctc-verified',
+          neuralConfidence: 0.982,
+          moeTier: 'tier1_consensus',
+          exceptionReason: null,
+          spixWordId: 'len_jon_0001',
+          alignerMethod: 'kraken_ctc_wfst_v1',
+          aiBoxPct: { x: 82.61, y: 36.68, w: 3.86, h: 2.83 },
+        },
+        {
+          wordKey: 'leningrad-codex:jonah:1:1:1',
+          manuscriptId: 'leningrad-codex',
+          manuscriptName: 'Leningrad Codex (B19A)',
+          language: 'Hebrew',
+          folio: '312v',
+          imagePath: '/images/leningrad/folio_312v.jpg',
+          bookId: 'jonah',
+          chapter: 1,
+          verse: 1,
+          wordIdx: 1,
+          origWord: 'דְּבַר',
+          ancientWord: 'דבר',
+          gloss: 'the word of',
+          fullVerseEn: 'Now the word of the LORD came to Jonah the son of Amittai, saying,',
+          precisionSource: 'kraken-ctc-verified',
+          neuralConfidence: 0.961,
+          moeTier: 'tier1_consensus',
+          exceptionReason: null,
+          spixWordId: 'len_jon_0002',
+          alignerMethod: 'kraken_ctc_wfst_v1',
+          aiBoxPct: { x: 77.1, y: 36.68, w: 4.2, h: 2.83 },
+        },
+        {
+          wordKey: 'leningrad-codex:jonah:1:1:2',
+          manuscriptId: 'leningrad-codex',
+          manuscriptName: 'Leningrad Codex (B19A)',
+          language: 'Hebrew',
+          folio: '312v',
+          imagePath: '/images/leningrad/folio_312v.jpg',
+          bookId: 'jonah',
+          chapter: 1,
+          verse: 1,
+          wordIdx: 2,
+          origWord: 'יְהוָה',
+          ancientWord: 'יהוה',
+          gloss: 'Yahweh',
+          fullVerseEn: 'Now the word of the LORD came to Jonah the son of Amittai, saying,',
+          precisionSource: 'kraken-ctc-verified',
+          neuralConfidence: 0.79,
+          moeTier: 'tier2_needs_review',
+          exceptionReason: 'Low neural confidence (0.79)',
+          spixWordId: 'len_jon_0003',
+          alignerMethod: 'kraken_ctc_wfst_v1',
+          aiBoxPct: { x: 71.5, y: 36.68, w: 4.5, h: 2.83 },
+        },
+        {
+          wordKey: 'leningrad-codex:jonah:1:12:3',
+          manuscriptId: 'leningrad-codex',
+          manuscriptName: 'Leningrad Codex (B19A)',
+          language: 'Hebrew',
+          folio: '312v',
+          imagePath: '/images/leningrad/folio_312v.jpg',
+          bookId: 'jonah',
+          chapter: 1,
+          verse: 12,
+          wordIdx: 3,
+          origWord: 'וְיִשְׁתֹּ֥ק',
+          ancientWord: 'וישתק',
+          gloss: 'and will be calm',
+          fullVerseEn: 'Pick me up and hurl me into the sea; then the sea will quiet down for you.',
+          precisionSource: 'kraken-ctc-verified',
+          neuralConfidence: 0.774,
+          moeTier: 'tier3_approximate',
+          exceptionReason: 'Unclear ink · orthographic check (0.77)',
+          spixWordId: 'len_jon_0188',
+          alignerMethod: 'kraken_ctc_wfst_v1',
+          aiBoxPct: { x: 40.0, y: 50.0, w: 5.0, h: 3.0 },
+        },
+        // 1 John 1:7 -> 1 tier2 line-split + 1 nomen sacrum tier2 + 1 clean tier1
+        {
+          wordKey: 'codex-vaticanus:1-john:1:7:0',
+          manuscriptId: 'codex-vaticanus',
+          manuscriptName: 'Codex Vaticanus (Vat.gr.1209)',
+          language: 'Greek',
+          folio: 'p.1437',
+          imagePath: '/images/vaticanus/p_1437.jpg',
+          bookId: '1-john',
+          chapter: 1,
+          verse: 7,
+          wordIdx: 0,
+          origWord: 'περιπατῶμεν',
+          ancientWord: 'ΠΕΡΙΠΑΤΩΜΕΝ',
+          gloss: 'we walk',
+          precisionSource: 'kraken-ctc-verified',
+          neuralConfidence: 0.741,
+          moeTier: 'tier2_needs_review',
+          exceptionReason: 'Line-split across column',
+          spixWordId: 'vat_1jn_0123',
+          alignerMethod: 'kraken_ctc_wfst_v1',
+          aiBoxPct: { x: 20.0, y: 25.0, w: 6.0, h: 2.0 },
+        },
+        {
+          wordKey: 'codex-vaticanus:1-john:1:7:1',
+          manuscriptId: 'codex-vaticanus',
+          manuscriptName: 'Codex Vaticanus (Vat.gr.1209)',
+          language: 'Greek',
+          folio: 'p.1437',
+          imagePath: '/images/vaticanus/p_1437.jpg',
+          bookId: '1-john',
+          chapter: 1,
+          verse: 7,
+          wordIdx: 1,
+          origWord: 'Ἰησοῦ',
+          ancientWord: 'ΙΝ',
+          gloss: 'Jesus',
+          precisionSource: 'kraken-ctc-verified',
+          neuralConfidence: 0.64,
+          moeTier: 'tier2_needs_review',
+          exceptionReason: 'Nomen Sacrum (ΙΝ)',
+          spixWordId: 'vat_1jn_0124',
+          alignerMethod: 'kraken_ctc_wfst_v1',
+          aiBoxPct: { x: 28.0, y: 25.0, w: 3.5, h: 2.0 },
+        },
+        // Isaiah 9:6 on 1qisa-a (shared between advent-nativity & dss-isaiah)
+        {
+          wordKey: '1qisa-a:isaiah:9:6:0',
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll (1QIsaᵃ)',
+          language: 'Hebrew',
+          folio: 'Col. VIII',
+          imagePath: '/images/dss/1qisa-a/col_08.jpg',
+          bookId: 'isaiah',
+          chapter: 9,
+          verse: 6,
+          wordIdx: 0,
+          origWord: 'כִּי',
+          ancientWord: 'כי',
+          gloss: 'For',
+          precisionSource: 'cv-ocr',
+          neuralConfidence: null,
+          moeTier: 'dss_cv_ocr',
+          exceptionReason: 'Dead Sea Scroll OCR',
+          spixWordId: null,
+          alignerMethod: null,
+          aiBoxPct: { x: 60.0, y: 20.0, w: 4.0, h: 2.0 },
+        },
+      ];
+
+      const seed4 = await (
+        await call4('/api/validations/seed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+          body: { items: spixSeedItems },
+        })
+      ).json();
+      assert.equal(seed4.ok, true);
+      assert.equal(seed4.inserted, 7);
+
+      // 13a. Verify 5 spix/Kraken fields returned across /api/validations/word, /pool, /daily
+      const word4 = await (
+        await call4('/api/validations/word?key=leningrad-codex:jonah:1:1:0')
+      ).json();
+      assert.equal(word4.item.neuralConfidence, 0.982);
+      assert.equal(word4.item.moeTier, 'tier1_consensus');
+      assert.equal(word4.item.exceptionReason, null);
+      assert.equal(word4.item.spixWordId, 'len_jon_0001');
+      assert.equal(word4.item.alignerMethod, 'kraken_ctc_wfst_v1');
+
+      const pool4 = await (await call4('/api/validations/pool?book=1-john')).json();
+      assert.equal(pool4.items.length, 2);
+      const vatWord = pool4.items.find((w) => w.spixWordId === 'vat_1jn_0123');
+      assert.ok(vatWord);
+      assert.equal(vatWord.exceptionReason, 'Line-split across column');
+      assert.equal(vatWord.moeTier, 'tier2_needs_review');
+
+      const daily4 = await (await call4('/api/validations/daily?day=2026-12-14')).json();
+      assert.ok(daily4.bonusWords.length > 0);
+      assert.ok('moeTier' in daily4.bonusWords[0]);
+      assert.ok('spixWordId' in daily4.bonusWords[0]);
+      assert.ok('alignerMethod' in daily4.bonusWords[0]);
+
+      // 13b. Exception-first queue (mode=exceptions vs mode=all) & 3-layer stats on finish-jonah
+      const jonEx = await (
+        await call4('/api/campaigns/finish-jonah?voterUid=u_scholar_1&mode=exceptions')
+      ).json();
+      assert.equal(jonEx.ok, true);
+      assert.equal(jonEx.mode, 'exceptions');
+      assert.equal(jonEx.exceptionQueueCount, 2);
+      assert.equal(jonEx.allQueueCount, 4);
+      assert.equal(jonEx.queue.length, 2, 'mode=exceptions returns only the 2 exceptions while exceptions remain');
+      // tier3_approximate (0.774) must come BEFORE tier2_needs_review (0.79)
+      assert.equal(jonEx.queue[0].moeTier, 'tier3_approximate');
+      assert.equal(jonEx.queue[0].spixWordId, 'len_jon_0188');
+      assert.equal(jonEx.queue[1].moeTier, 'tier2_needs_review');
+      assert.equal(jonEx.queue[1].spixWordId, 'len_jon_0003');
+
+      assert.equal(jonEx.campaign.totalWords, 4);
+      assert.equal(jonEx.campaign.confirmedWords, 0);
+      assert.equal(jonEx.campaign.neuralAlignedWords, 2);
+      assert.equal(jonEx.campaign.needsHumanWords, 2);
+      assert.equal(jonEx.campaign.pctHumanConfirmed, 0);
+      assert.equal(jonEx.campaign.pctAlignedOrConfirmed, 50);
+
+      // Check per-verse 3-layer stats on Jonah 1:1
+      const jon11 = jonEx.verses.find((v) => v.chapter === 1 && v.verse === 1);
+      assert.ok(jon11);
+      assert.equal(jon11.totalCount, 3);
+      assert.equal(jon11.confirmedCount, 0);
+      assert.equal(jon11.neuralAlignedCount, 2);
+      assert.equal(jon11.needsHumanCount, 1);
+
+      const jonAll = await (
+        await call4('/api/campaigns/finish-jonah?voterUid=u_scholar_1&mode=all')
+      ).json();
+      assert.equal(jonAll.mode, 'all');
+      assert.equal(jonAll.queue.length, 4, 'mode=all appends clean tier1_consensus words after exceptions');
+      assert.equal(jonAll.queue[2].moeTier, 'tier1_consensus');
+
+      // 13c. 1-Tap Clean-Verse Batch Approval (POST /api/validations/approve-verse)
+      const approve1 = await (
+        await call4('/api/validations/approve-verse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            bookId: 'jonah',
+            chapter: 1,
+            verse: 1,
+            manuscriptId: 'leningrad-codex',
+            voterUid: 'u_scholar_1',
+            contributorName: 'Dr. Elena',
+            campaignSlug: 'finish-jonah',
+          },
+        })
+      ).json();
+      assert.equal(approve1.ok, true);
+      assert.equal(approve1.approvedCount, 2, 'Only the 2 clean tier1_consensus words are approved');
+      assert.equal(approve1.promotedCount, 0);
+      assert.equal(approve1.xpEarned, 10);
+      assert.equal(approve1.contributor.displayName, 'Dr. Elena');
+      assert.equal(approve1.contributor.xp, 10);
+
+      // Repeat call by same voter approves 0
+      const approveRepeat = await (
+        await call4('/api/validations/approve-verse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            bookId: 'jonah',
+            chapter: 1,
+            verse: 1,
+            manuscriptId: 'leningrad-codex',
+            voterUid: 'u_scholar_1',
+          },
+        })
+      ).json();
+      assert.equal(approveRepeat.approvedCount, 0);
+      assert.equal(approveRepeat.xpEarned, 0);
+
+      // 2nd distinct witness approves same verse -> promotes both tier1 words to community_consensus!
+      const approve2 = await (
+        await call4('/api/validations/approve-verse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            bookId: 'jonah',
+            chapter: 1,
+            verse: 1,
+            manuscriptId: 'leningrad-codex',
+            voterUid: 'u_scholar_2',
+            contributorName: 'Prof. Marcus',
+            campaignSlug: 'finish-jonah',
+          },
+        })
+      ).json();
+      assert.equal(approve2.ok, true);
+      assert.equal(approve2.approvedCount, 2);
+      assert.equal(approve2.promotedCount, 2);
+      assert.equal(approve2.xpEarned, 10);
+      assert.equal(approve2.verseStats.confirmedCount, 2);
+      assert.equal(approve2.verseStats.neuralAlignedCount, 0);
+      assert.equal(approve2.verseStats.needsHumanCount, 1);
+
+      // Vote on an exception word and verify vote response includes all 5 spix fields
+      const voteEx = await (
+        await call4('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: 'leningrad-codex:jonah:1:12:3',
+            verdict: 'yes',
+            voterUid: 'u_scholar_1',
+            contributorName: 'Dr. Elena',
+            source: 'campaign_hub',
+          },
+        })
+      ).json();
+      assert.equal(voteEx.ok, true);
+      assert.equal(voteEx.neuralConfidence, 0.774);
+      assert.equal(voteEx.moeTier, 'tier3_approximate');
+      assert.equal(voteEx.exceptionReason, 'Unclear ink · orthographic check (0.77)');
+      assert.equal(voteEx.spixWordId, 'len_jon_0188');
+      assert.equal(voteEx.alignerMethod, 'kraken_ctc_wfst_v1');
+
+      // 13d. GET /api/campaigns returns all 4 new slugs and dss-isaiah shares 1qisa-a:isaiah:9:6:0
+      const list4 = await (await call4('/api/campaigns')).json();
+      assert.deepEqual(
+        list4.campaigns.map((c) => c.slug),
+        ['advent-nativity', 'finish-jonah', 'finish-1john', 'dss-isaiah']
+      );
+      const dss4 = list4.campaigns.find((c) => c.slug === 'dss-isaiah');
+      assert.equal(dss4.totalWords, 1);
+      assert.equal(dss4.needsHumanWords, 1);
+
+      // 13e. Open-Science .spix.json v1.1.0 Patch Export
+      const exportAll = await (await call4('/api/campaigns/export-spix-patch')).json();
+      assert.equal(exportAll.ok, true);
+      assert.equal(exportAll.schema_version, '1.1.0');
+      assert.equal(exportAll.license, 'CC0-1.0');
+      assert.equal(exportAll.source_repo, 'joeyspinny/scripture-pixels');
+      assert.equal(exportAll.count, 2);
+      assert.equal(exportAll.patches[0].spixWordId, 'len_jon_0001');
+      assert.equal(exportAll.patches[0].alignerMethod, 'kraken_ctc_wfst_v1');
+      assert.equal(exportAll.patches[0].moeTier, 'tier1_consensus');
+      assert.equal(exportAll.patches[0].polygonNorm01.length, 4);
+      assert.deepEqual(exportAll.patches[0].confirmedByNames, ['Dr. Elena', 'Prof. Marcus']);
+
+      const export1Jn = await (
+        await call4('/api/campaigns/export-spix-patch?campaign=finish-1john')
+      ).json();
+      assert.equal(export1Jn.ok, true);
+      assert.equal(export1Jn.count, 0);
+    } finally {
+      db4.sqlite.close();
+    }
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;
