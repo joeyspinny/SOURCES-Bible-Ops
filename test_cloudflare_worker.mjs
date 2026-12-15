@@ -1937,6 +1937,259 @@ async function runTests() {
       db4.sqlite.close();
     }
 
+    // 14. "Scroll too hard to read" (verdict: 'unreadable') across vote, word, pool, and campaign queue/verses
+    const db5 = createMockD1();
+    const env5 = { ...env, DB: db5 };
+    const call5 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+        env5,
+        ctx
+      );
+
+    try {
+      const unreadableSeed = [
+        {
+          wordKey: '1qisa-a:isaiah:9:6:0',
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll (1QIsaᵃ)',
+          language: 'Hebrew',
+          folio: 'Col. VIII',
+          imagePath: '/images/dss/1qisa-a/col_08.jpg',
+          bookId: 'isaiah',
+          chapter: 9,
+          verse: 6,
+          wordIdx: 0,
+          origWord: 'כִּי',
+          gloss: 'For',
+          fullVerseEn: 'For unto us a child is born',
+          moeTier: 'dss_cv_ocr',
+          aiBoxPct: { x: 60.0, y: 20.0, w: 4.0, h: 2.0 },
+          status: 'unvalidated',
+        },
+        {
+          wordKey: '1qisa-a:isaiah:9:6:1',
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll (1QIsaᵃ)',
+          language: 'Hebrew',
+          folio: 'Col. VIII',
+          imagePath: '/images/dss/1qisa-a/col_08.jpg',
+          bookId: 'isaiah',
+          chapter: 9,
+          verse: 6,
+          wordIdx: 1,
+          origWord: 'יֶלֶד',
+          gloss: 'a child',
+          fullVerseEn: 'For unto us a child is born',
+          moeTier: 'dss_cv_ocr',
+          aiBoxPct: { x: 54.0, y: 20.0, w: 4.5, h: 2.0 },
+          status: 'unvalidated',
+        },
+        {
+          wordKey: '1qisa-a:isaiah:9:6:2',
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll (1QIsaᵃ)',
+          language: 'Hebrew',
+          folio: 'Col. VIII',
+          imagePath: '/images/dss/1qisa-a/col_08.jpg',
+          bookId: 'isaiah',
+          chapter: 9,
+          verse: 6,
+          wordIdx: 2,
+          origWord: 'יֻלַּד',
+          gloss: 'is born',
+          fullVerseEn: 'For unto us a child is born',
+          moeTier: 'tier1_consensus',
+          aiBoxPct: { x: 48.0, y: 20.0, w: 4.2, h: 2.0 },
+          status: 'validated',
+          validatedBy: 'super_user',
+        },
+      ];
+
+      const seed5 = await (
+        await call5('/api/validations/seed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+          body: { items: unreadableSeed },
+        })
+      ).json();
+      assert.equal(seed5.ok, true);
+      assert.equal(seed5.inserted, 3);
+
+      // 1st 'unreadable' vote sets pending_consensus, exceptionReason='illegible_scroll', 10 XP, damagedVotes=1, unreadableVotes=1
+      const ur1Res = await call5('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          wordKey: '1qisa-a:isaiah:9:6:0',
+          verdict: 'unreadable',
+          voterUid: 'u_scroll_1',
+          contributorName: 'Scribe Alpha',
+          source: 'campaign_queue',
+        },
+      });
+      assert.equal(ur1Res.status, 200);
+      const ur1 = await ur1Res.json();
+      assert.equal(ur1.ok, true);
+      assert.equal(ur1.status, 'pending_consensus');
+      assert.equal(ur1.displayState, 'pending_consensus');
+      assert.equal(ur1.exceptionReason, 'illegible_scroll');
+      assert.equal(ur1.damagedVotes, 1);
+      assert.equal(ur1.unreadableVotes, 1);
+      assert.equal(ur1.unreadableCount, 1);
+      assert.equal(ur1.userVerdict, 'unreadable');
+      assert.equal(ur1.xpEarned, 10);
+      assert.equal(ur1.contributor.xp, 10);
+
+      // Stored in word_validation_votes and word_validations.damaged_votes + exception_reason
+      const voteRow5 = db5.sqlite
+        .prepare(`SELECT verdict FROM word_validation_votes WHERE word_key = ? AND voter_uid = ?`)
+        .get('1qisa-a:isaiah:9:6:0', 'u_scroll_1');
+      assert.equal(voteRow5.verdict, 'unreadable');
+      const wordRow5 = db5.sqlite
+        .prepare(`SELECT status, damaged_votes, exception_reason FROM word_validations WHERE word_key = ?`)
+        .get('1qisa-a:isaiah:9:6:0');
+      assert.equal(wordRow5.status, 'pending_consensus');
+      assert.equal(wordRow5.damaged_votes, 1);
+      assert.equal(wordRow5.exception_reason, 'illegible_scroll');
+
+      // GET /api/validations/word and /pool hydrate unreadableCount & exceptionReason
+      const wordLookup5 = await (
+        await call5('/api/validations/word?key=1qisa-a:isaiah:9:6:0&voterUid=u_scroll_1')
+      ).json();
+      assert.equal(wordLookup5.item.unreadableCount, 1);
+      assert.equal(wordLookup5.item.damagedVotes, 1);
+      assert.equal(wordLookup5.item.exceptionReason, 'illegible_scroll');
+      assert.equal(wordLookup5.item.userVerdict, 'unreadable');
+
+      const poolLookup5 = await (
+        await call5('/api/validations/pool?status=pending_consensus')
+      ).json();
+      assert.equal(poolLookup5.items.length, 1);
+      assert.equal(poolLookup5.items[0].unreadableCount, 1);
+      assert.equal(poolLookup5.items[0].exceptionReason, 'illegible_scroll');
+
+      // GET /api/campaigns/dss-isaiah?voterUid=u_scroll_1 excludes the word u_scroll_1 voted 'unreadable' on from queue,
+      // while keeping ALL words of Isaiah 9:6 in verses[]
+      const campU1Ex = await (
+        await call5('/api/campaigns/dss-isaiah?voterUid=u_scroll_1&mode=exceptions')
+      ).json();
+      assert.equal(campU1Ex.ok, true);
+      assert.ok(
+        campU1Ex.queue.every((q) => q.wordKey !== '1qisa-a:isaiah:9:6:0'),
+        'Word voted unreadable by voterUid must be excluded from their active queue (mode=exceptions)'
+      );
+      assert.equal(campU1Ex.queue.length, 1);
+      assert.equal(campU1Ex.queue[0].wordKey, '1qisa-a:isaiah:9:6:1');
+
+      const campU1All = await (
+        await call5('/api/campaigns/dss-isaiah?voterUid=u_scroll_1&mode=all')
+      ).json();
+      assert.ok(
+        campU1All.queue.every((q) => q.wordKey !== '1qisa-a:isaiah:9:6:0'),
+        'Word voted unreadable by voterUid must be excluded from their active queue (mode=all)'
+      );
+
+      const isa96U1 = campU1Ex.verses.find((v) => v.chapter === 9 && v.verse === 6);
+      assert.ok(isa96U1);
+      assert.equal(isa96U1.words.length, 3, 'verses must still return ALL words of the verse');
+      const w0InVerse = isa96U1.words.find((w) => w.wordIdx === 0);
+      assert.equal(w0InVerse.userVerdict, 'unreadable');
+      assert.equal(w0InVerse.unreadableCount, 1);
+      assert.equal(w0InVerse.exceptionReason, 'illegible_scroll');
+      assert.equal(w0InVerse.origWord, 'כִּי');
+      assert.equal(w0InVerse.gloss, 'For');
+      assert.equal(w0InVerse.manuscriptId, '1qisa-a');
+      assert.equal(w0InVerse.folio, 'Col. VIII');
+      assert.ok(w0InVerse.displayBoxPct);
+
+      // A second voter who hasn't voted yet sees it prioritized in queue with illegible_scroll metadata
+      const campU2Ex = await (
+        await call5('/api/campaigns/dss-isaiah?voterUid=u_scroll_2&mode=exceptions')
+      ).json();
+      assert.equal(campU2Ex.queue[0].wordKey, '1qisa-a:isaiah:9:6:0');
+      assert.equal(campU2Ex.queue[0].exceptionReason, 'illegible_scroll');
+      assert.equal(campU2Ex.queue[0].unreadableCount, 1);
+
+      // Activity feed records readable message
+      assert.ok(
+        campU2Ex.recentActivity.some((a) => a.message.includes('too hard to read')),
+        'Activity feed should format unreadable vote cleanly'
+      );
+
+      // Combined damaged + unreadable votes >= 3 rejects the word with community_consensus
+      const dmg2 = await (
+        await call5('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: '1qisa-a:isaiah:9:6:0',
+            verdict: 'damaged',
+            voterUid: 'u_scroll_2',
+            source: 'campaign_queue',
+          },
+        })
+      ).json();
+      assert.equal(dmg2.status, 'pending_consensus');
+      assert.equal(dmg2.damagedVotes, 2);
+      assert.equal(dmg2.unreadableVotes, 1);
+
+      const ur3 = await (
+        await call5('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: '1qisa-a:isaiah:9:6:0',
+            verdict: 'unreadable',
+            voterUid: 'u_scroll_3',
+            source: 'campaign_queue',
+          },
+        })
+      ).json();
+      assert.equal(ur3.status, 'rejected');
+      assert.equal(ur3.displayState, 'rejected');
+      assert.equal(ur3.validatedBy, 'community_consensus');
+      assert.equal(ur3.exceptionReason, 'illegible_scroll');
+      assert.equal(ur3.damagedVotes, 3);
+      assert.equal(ur3.unreadableVotes, 2);
+      assert.equal(ur3.xpEarned, 10);
+
+      // Once rejected, a 4th user doesn't see it in queue, yet verses[] still includes all 3 words
+      const campU4Ex = await (
+        await call5('/api/campaigns/dss-isaiah?voterUid=u_scroll_4&mode=exceptions')
+      ).json();
+      assert.ok(campU4Ex.queue.every((q) => q.wordKey !== '1qisa-a:isaiah:9:6:0'));
+      const isa96U4 = campU4Ex.verses.find((v) => v.chapter === 9 && v.verse === 6);
+      assert.equal(isa96U4.words.length, 3);
+      assert.equal(isa96U4.words[0].status, 'rejected');
+
+      // Already-validated word keeps status='validated' and original exceptionReason=null when voted 'unreadable'
+      const urOnValidated = await (
+        await call5('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: '1qisa-a:isaiah:9:6:2',
+            verdict: 'unreadable',
+            voterUid: 'u_scroll_1',
+            source: 'campaign_verse',
+          },
+        })
+      ).json();
+      assert.equal(urOnValidated.status, 'validated');
+      assert.equal(urOnValidated.validatedBy, 'super_user');
+      assert.equal(urOnValidated.exceptionReason, null);
+      assert.equal(urOnValidated.unreadableVotes, 1);
+      assert.equal(urOnValidated.damagedVotes, 1);
+      assert.equal(urOnValidated.xpEarned, 10);
+    } finally {
+      db5.sqlite.close();
+    }
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;

@@ -2148,7 +2148,14 @@ const WORD_VALIDATION_STATUSES = new Set([
   'validated',
   'rejected',
 ]);
-const WORD_VALIDATION_VERDICTS = new Set(['yes', 'down', 'fix', 'damaged', 'reject']);
+const WORD_VALIDATION_VERDICTS = new Set([
+  'yes',
+  'down',
+  'fix',
+  'damaged',
+  'reject',
+  'unreadable',
+]);
 const WORD_VALIDATION_SOURCES = new Set([
   'mobile_viewer',
   'web_viewer',
@@ -2338,6 +2345,7 @@ function uniqueNonEmptyNames(names) {
 function xpForValidationVerdict(verdict) {
   if (verdict === 'fix') return 25;
   if (verdict === 'yes') return 15;
+  if (verdict === 'unreadable') return 10;
   return 10;
 }
 
@@ -2414,6 +2422,9 @@ function formatActivityMessage(row) {
   }
   if (row.verdict === 'down') {
     return `${actor} flagged ${ref}${wordPart}${msPart}`;
+  }
+  if (row.verdict === 'unreadable') {
+    return `${actor} marked ${ref}${wordPart} as too hard to read${msPart}`;
   }
   return `${actor} marked ${ref}${wordPart} as damaged${msPart}`;
 }
@@ -2587,6 +2598,9 @@ function hydrateWordValidationRow(row) {
   const yesVotes = Number(row.yes_votes || 0);
   const noVotes = Number(row.no_votes || 0);
   const damagedVotes = Number(row.damaged_votes || 0);
+  const unreadableCount = Number(
+    row.unreadable_votes ?? row.unreadable_count ?? row.unreadableCount ?? 0
+  );
   const isHumanValidated =
     row.status === 'validated' &&
     (row.validated_by === 'super_user' || row.validated_by === 'community_consensus');
@@ -2660,6 +2674,7 @@ function hydrateWordValidationRow(row) {
     yesVotes,
     noVotes,
     damagedVotes,
+    unreadableCount,
     flagged,
     proposals: safeJsonParse(row.proposals_json, []),
     proposedByName: row.latest_proposal_by_name || null,
@@ -3953,7 +3968,32 @@ export default {
             .all(),
         ]);
 
-        const items = (itemsRes?.results || []).map(hydrateWordValidationRow);
+        const rawItems = (itemsRes?.results || []).map(hydrateWordValidationRow);
+        const unreadableCountByKey = new Map();
+        if (rawItems.length > 0) {
+          const wordKeys = rawItems.map((it) => it.wordKey);
+          const CHUNK = 80;
+          for (let i = 0; i < wordKeys.length; i += CHUNK) {
+            const slice = wordKeys.slice(i, i + CHUNK);
+            const placeholders = slice.map(() => '?').join(', ');
+            const urRes = await db
+              .prepare(
+                `SELECT word_key, COUNT(*) AS c
+                 FROM word_validation_votes
+                 WHERE verdict = 'unreadable' AND word_key IN (${placeholders})
+                 GROUP BY word_key`
+              )
+              .bind(...slice)
+              .all();
+            for (const ur of urRes?.results || []) {
+              unreadableCountByKey.set(ur.word_key, Number(ur.c || 0));
+            }
+          }
+        }
+        const items = rawItems.map((it) => ({
+          ...it,
+          unreadableCount: unreadableCountByKey.get(it.wordKey) || 0,
+        }));
         const manuscripts = (msRes?.results || []).map((r) => ({
           manuscriptId: r.manuscript_id,
           manuscriptName: r.manuscript_name,
@@ -4029,20 +4069,40 @@ export default {
 
         const rawItems = (res?.results || []).map(hydrateWordValidationRow);
         const userVotesByKey = new Map();
-        if (voterUid && rawItems.length > 0) {
+        const unreadableCountByKey = new Map();
+        if (rawItems.length > 0) {
           const wordKeys = rawItems.map((it) => it.wordKey);
           const CHUNK = 80;
           for (let i = 0; i < wordKeys.length; i += CHUNK) {
             const slice = wordKeys.slice(i, i + CHUNK);
             const placeholders = slice.map(() => '?').join(', ');
-            const votesRes = await db
-              .prepare(
-                `SELECT word_key, verdict, proposed_box_pct_json
-                 FROM word_validation_votes
-                 WHERE voter_uid = ? AND word_key IN (${placeholders})`
-              )
-              .bind(voterUid, ...slice)
-              .all();
+            const queries = [
+              db
+                .prepare(
+                  `SELECT word_key, COUNT(*) AS c
+                   FROM word_validation_votes
+                   WHERE verdict = 'unreadable' AND word_key IN (${placeholders})
+                   GROUP BY word_key`
+                )
+                .bind(...slice)
+                .all(),
+            ];
+            if (voterUid) {
+              queries.push(
+                db
+                  .prepare(
+                    `SELECT word_key, verdict, proposed_box_pct_json
+                     FROM word_validation_votes
+                     WHERE voter_uid = ? AND word_key IN (${placeholders})`
+                  )
+                  .bind(voterUid, ...slice)
+                  .all()
+              );
+            }
+            const [unreadableRes, votesRes] = await Promise.all(queries);
+            for (const ur of unreadableRes?.results || []) {
+              unreadableCountByKey.set(ur.word_key, Number(ur.c || 0));
+            }
             for (const v of votesRes?.results || []) {
               userVotesByKey.set(v.word_key, {
                 userVerdict: v.verdict || null,
@@ -4056,6 +4116,7 @@ export default {
           const uv = userVotesByKey.get(it.wordKey);
           return {
             ...it,
+            unreadableCount: unreadableCountByKey.get(it.wordKey) || 0,
             userVerdict: uv ? uv.userVerdict : null,
             userProposedBoxPct: uv ? uv.userProposedBoxPct : null,
           };
@@ -4270,7 +4331,8 @@ export default {
         let yesVotes = 0;
         let noVotes = 0;
         let downVotes = 0;
-        let damagedVotes = 0;
+        let pureDamagedVotes = 0;
+        let unreadableVotes = 0;
         const proposals = [];
         const yesWitnesses = [];
         for (const v of allVotesRes?.results || []) {
@@ -4298,9 +4360,12 @@ export default {
               });
             }
           } else if (v.verdict === 'damaged') {
-            damagedVotes += 1;
+            pureDamagedVotes += 1;
+          } else if (v.verdict === 'unreadable') {
+            unreadableVotes += 1;
           }
         }
+        const damagedVotes = pureDamagedVotes + unreadableVotes;
 
         const aiBoxPct = safeJsonParse(row.ai_box_pct_json, null);
         const existingValidatedBox = safeJsonParse(row.validated_box_pct_json, null);
@@ -4311,6 +4376,7 @@ export default {
         const existingConfirmedNames = safeJsonParse(row.confirmed_by_names_json, []);
 
         let nextStatus = row.status;
+        let nextExceptionReason = row.exception_reason || null;
         let nextValidatedBox = existingValidatedBox;
         let nextValidatedBy = row.validated_by || null;
         let nextValidatedAt = row.validated_at ? Number(row.validated_at) : null;
@@ -4361,6 +4427,9 @@ export default {
             nextProposalAt = null;
             nextConfirmedNames = [];
           } else {
+            if (verdict === 'unreadable' && row.status !== 'validated') {
+              nextExceptionReason = 'illegible_scroll';
+            }
             nextStatus = 'rejected';
             nextValidatedBy = 'super_user';
             nextValidatedAt = now;
@@ -4439,12 +4508,15 @@ export default {
               nextProposalByName = resolvedContributorName;
               nextProposalAt = now;
             }
-          } else if (verdict === 'damaged' || verdict === 'reject') {
+          } else if (verdict === 'damaged' || verdict === 'reject' || verdict === 'unreadable') {
             if (proposals.length === 0 && row.status !== 'validated') {
               nextProposalBox = null;
               nextProposalByUid = null;
               nextProposalByName = null;
               nextProposalAt = null;
+            }
+            if (verdict === 'unreadable' && row.status !== 'validated') {
+              nextExceptionReason = 'illegible_scroll';
             }
             const effectiveDamaged =
               verdict === 'reject' ? damagedVotes + 1 : damagedVotes;
@@ -4452,7 +4524,10 @@ export default {
               nextStatus = 'rejected';
               nextValidatedBy = 'community_consensus';
               nextValidatedAt = now;
-            } else if (row.status === 'unvalidated') {
+            } else if (
+              row.status === 'unvalidated' ||
+              (row.status === 'proposed' && proposals.length === 0)
+            ) {
               nextStatus = 'pending_consensus';
             }
           }
@@ -4506,7 +4581,7 @@ export default {
         await db
           .prepare(
             `UPDATE word_validations
-             SET status = ?, yes_votes = ?, no_votes = ?, damaged_votes = ?,
+             SET status = ?, exception_reason = ?, yes_votes = ?, no_votes = ?, damaged_votes = ?,
                  proposals_json = ?, latest_proposal_box_pct_json = ?,
                  latest_proposal_by_uid = ?, latest_proposal_by_name = ?, latest_proposal_at = ?,
                  confirmed_by_names_json = ?, campaign_slug = COALESCE(campaign_slug, ?),
@@ -4515,6 +4590,7 @@ export default {
           )
           .bind(
             nextStatus,
+            nextExceptionReason,
             yesVotes,
             noVotes,
             damagedVotes,
@@ -4578,12 +4654,14 @@ export default {
           aiBoxPct,
           neuralConfidence,
           moeTier,
-          exceptionReason: row.exception_reason || null,
+          exceptionReason: nextExceptionReason,
           spixWordId: row.spix_word_id || null,
           alignerMethod: row.aligner_method || null,
           yesVotes,
           noVotes,
           damagedVotes,
+          unreadableVotes,
+          unreadableCount: unreadableVotes,
           flagged,
           userVerdict: verdict,
           userProposedBoxPct: proposedBoxPct || null,
@@ -5255,6 +5333,13 @@ export default {
           });
         }
 
+        const unreadableCountByKey = new Map();
+        for (const vr of votesRes?.results || []) {
+          if (vr.verdict === 'unreadable') {
+            unreadableCountByKey.set(vr.word_key, (unreadableCountByKey.get(vr.word_key) || 0) + 1);
+          }
+        }
+
         const campWords = (wordsRes?.results || [])
           .map(hydrateWordValidationRow)
           .filter((it) => rowBelongsToCampaign(it, camp))
@@ -5262,6 +5347,7 @@ export default {
             const uv = userVotesByKey.get(it.wordKey);
             return {
               ...it,
+              unreadableCount: unreadableCountByKey.get(it.wordKey) || 0,
               userVerdict: uv ? uv.userVerdict : null,
               userProposedBoxPct: uv ? uv.userProposedBoxPct : null,
             };
@@ -5423,7 +5509,9 @@ export default {
         const eligibleSorted = campWords
           .filter((w) => {
             if (w.status === 'validated' || w.status === 'rejected') return false;
-            if (voterUid && userVotesByKey.has(w.wordKey)) return false;
+            if (voterUid && (userVotesByKey.has(w.wordKey) || w.userVerdict === 'unreadable')) {
+              return false;
+            }
             if (voterUid && w.status === 'proposed' && w.proposedByUid === voterUid) return false;
             return true;
           })
