@@ -13,7 +13,8 @@
     "cf:sync-dashboard": "node scripts/sync-dashboard-html.mjs",
     "test:node": "node test_ops.mjs",
     "test:cf": "node test_cloudflare_worker.mjs",
-    "test": "node test_ops.mjs && node test_cloudflare_worker.mjs"
+    "test:trends": "node test_usage_trends.mjs",
+    "test": "node test_ops.mjs && node test_cloudflare_worker.mjs && node test_usage_trends.mjs"
   },
   "keywords": [
     "sources-bible",

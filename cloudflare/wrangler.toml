@@ -9,6 +9,12 @@ GEMINI_MODEL = "gemini-3.5-flash"
 GITHUB_REPO_MOBILE = "joeyspinny/SOURCES-Bible-Mobile"
 GITHUB_REPO_WEB = "joeyspinny/SOURCES-Bible-Web"
 EMAIL_FROM = "SOURCES Bible Ops <onboarding@resend.dev>"
+# Day boundary for usage trend history, in minutes from UTC (-480 = US Pacific Standard Time).
+USAGE_TZ_OFFSET_MINUTES = "-480"
+
+# Hourly snapshot of per-day users + reading hours into daily_usage (free tier allows 5 crons).
+[triggers]
+crons = ["7 * * * *"]
 
 # Replace database_id with the UUID printed by:
 #   npx wrangler d1 create sources-bible-ops-db

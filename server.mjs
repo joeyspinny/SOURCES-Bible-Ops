@@ -576,6 +576,7 @@ export function createAppServer({
       // Admin-protected routes (open when ADMIN_SECRET is unset)
       if (
         pathname === '/api/dashboard/stats' ||
+        pathname === '/api/dashboard/trends' ||
         pathname === '/api/feedback' ||
         pathname.startsWith('/api/feedback/') ||
         pathname === '/api/box-flags' ||
@@ -593,6 +594,13 @@ export function createAppServer({
         const range = urlObj.searchParams.get('range') || 'all';
         const stats = dbStore.getDashboardStats({ app, range });
         sendJson(req, res, 200, stats);
+        return;
+      }
+
+      // GET /api/dashboard/trends?days=90|all — daily users + reading hours per app
+      if (req.method === 'GET' && pathname === '/api/dashboard/trends') {
+        const trends = dbStore.getUsageTrends({ days: urlObj.searchParams.get('days') || 90 });
+        sendJson(req, res, 200, trends);
         return;
       }
 
@@ -836,6 +844,16 @@ if (isMain) {
   const port = Number.parseInt(process.env.PORT || '8787', 10);
   const host = process.env.HOST || '0.0.0.0';
   const app = createAppServer();
+  // Hourly daily-usage snapshot (Node equivalent of the Cloudflare Cron Trigger).
+  const rollup = () => {
+    try {
+      app.dbStore.rollupDailyUsage();
+    } catch (err) {
+      console.error('[ops] daily usage rollup failed:', err);
+    }
+  };
+  rollup();
+  setInterval(rollup, 60 * 60 * 1000).unref();
   app.server.listen(port, host, () => {
     console.log(
       `SOURCES Bible Ops Server listening on http://${host}:${port} (dataDir=${process.env.DATA_DIR || path.join(__dirname, 'data')})`

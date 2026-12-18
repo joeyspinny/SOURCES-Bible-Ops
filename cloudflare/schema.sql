@@ -271,3 +271,18 @@ CREATE TABLE IF NOT EXISTS contributors (
 );
 
 CREATE INDEX IF NOT EXISTS idx_contributors_xp ON contributors(xp DESC, verifications_count DESC, updated_at ASC);
+
+-- Persisted daily usage history (per day x app, plus app='all' for cross-app distinct users).
+-- Populated by the hourly Cron Trigger and on-demand by GET /api/dashboard/trends.
+-- Days are bucketed using USAGE_TZ_OFFSET_MINUTES (default -480, US Pacific).
+CREATE TABLE IF NOT EXISTS daily_usage (
+  day TEXT NOT NULL,
+  app TEXT NOT NULL,
+  users INTEGER NOT NULL DEFAULT 0,
+  new_users INTEGER NOT NULL DEFAULT 0,
+  sessions INTEGER NOT NULL DEFAULT 0,
+  events INTEGER NOT NULL DEFAULT 0,
+  time_ms INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (day, app)
+);

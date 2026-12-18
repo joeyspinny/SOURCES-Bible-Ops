@@ -8,6 +8,20 @@ import {
   SUPPORTING_CODICES,
 } from './catalog.mjs';
 
+import {
+  COUNT_DAILY_USAGE_SQL,
+  DAILY_USAGE_SCHEMA_SQL,
+  DAY_MS,
+  ROLLUP_LOOKBACK_DAYS,
+  ROLLUP_SQL,
+  SELECT_DAILY_USAGE_SQL,
+  buildTrendSeries,
+  dayKey,
+  dayStartTs,
+  parseTrendDays,
+  parseTzOffsetMinutes,
+  rollupParams,
+} from './usageTrends.mjs';
 const BOOK_BY_ID = new Map(BIBLE_BOOKS.map((b) => [b.id, b]));
 const BOOK_BY_NAME = new Map(BIBLE_BOOKS.map((b) => [b.name.toLowerCase(), b]));
 const SCREEN_BY_ID = new Map(APP_SCREENS.map((s) => [s.id, s]));
@@ -1017,12 +1031,45 @@ export function createDatabase(dataDir) {
     return (row?.c || 0) > 0;
   }
 
+  // ---- Daily usage history (persisted per-day snapshots for trend charts) ----
+  db.exec(DAILY_USAGE_SCHEMA_SQL);
+  const usageTzOffsetMinutes = parseTzOffsetMinutes(process.env.USAGE_TZ_OFFSET_MINUTES);
+  let lastDailyRollupAt = 0;
+
+  function rollupDailyUsage({ full = false, now = Date.now() } = {}) {
+    let sinceTs = 0;
+    if (!full && (db.prepare(COUNT_DAILY_USAGE_SQL).get()?.c || 0) > 0) {
+      const today = dayKey(now, usageTzOffsetMinutes);
+      sinceTs = dayStartTs(today, usageTzOffsetMinutes) - (ROLLUP_LOOKBACK_DAYS - 1) * DAY_MS;
+    }
+    db.prepare(ROLLUP_SQL).run(...rollupParams({ tzOffsetMinutes: usageTzOffsetMinutes, sinceTs, now }));
+    lastDailyRollupAt = now;
+    return { sinceTs, tzOffsetMinutes: usageTzOffsetMinutes };
+  }
+
+  function getUsageTrends({ days = 90 } = {}) {
+    const now = Date.now();
+    if (now - lastDailyRollupAt > 60_000) rollupDailyUsage({ now });
+    const window = parseTrendDays(days);
+    const startDay =
+      window === 'all'
+        ? '0000-00-00'
+        : dayKey(
+            dayStartTs(dayKey(now, usageTzOffsetMinutes), usageTzOffsetMinutes) - (window - 1) * DAY_MS,
+            usageTzOffsetMinutes
+          );
+    const rows = db.prepare(SELECT_DAILY_USAGE_SQL).all(startDay);
+    return buildTrendSeries(rows, { days: window, tzOffsetMinutes: usageTzOffsetMinutes, now });
+  }
+
   return {
     db,
     uploadsDir,
     ingestTelemetryBatch,
     getHealthStats,
     getDashboardStats,
+    rollupDailyUsage,
+    getUsageTrends,
     insertFeedback,
     updateFeedbackTriage,
     decideFeedback,

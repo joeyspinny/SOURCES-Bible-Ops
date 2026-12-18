@@ -262,6 +262,19 @@
       .grid-2, .grid-even { grid-template-columns: 1fr; }
     }
 
+    /* Usage Trend Charts */
+    .trend-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-muted); }
+    .trend-legend .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+    .trend-panel { position: relative; background: rgba(255,255,255,0.015); border: 1px solid var(--border); border-radius: 12px; padding: 12px 12px 6px; }
+    .trend-panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+    .trend-panel-title { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); }
+    .trend-panel-sub { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .trend-svg { width: 100%; height: 220px; display: block; overflow: visible; }
+    .trend-svg text { fill: var(--text-dim); font-size: 10px; font-variant-numeric: tabular-nums; }
+    .trend-svg .grid { stroke: rgba(255,255,255,0.06); stroke-width: 1; }
+    .trend-tip { position: absolute; pointer-events: none; background: var(--bg-card-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 9px; font-size: 11px; line-height: 1.5; color: var(--text); white-space: nowrap; opacity: 0; transition: opacity 0.1s; z-index: 5; font-variant-numeric: tabular-nums; }
+    .trend-empty { padding: 40px 0; text-align: center; font-size: 12px; color: var(--text-muted); }
+
     /* 66-Book Heatmap */
     .testament-label {
       font-size: 11px;
@@ -650,6 +663,45 @@
     </section>
 
     <!-- 66-Book Bible Scroll Heatmap + Top Ranked Books -->
+    <section class="card" id="usageTrendSection">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">Usage Trend — Mobile vs Web</h2>
+          <p class="card-desc" id="trendDesc">Daily active readers and reading hours per app, from persisted daily history.</p>
+        </div>
+        <div class="controls">
+          <div class="trend-legend">
+            <span><span class="sw" style="background:var(--gold)"></span>Mobile</span>
+            <span><span class="sw" style="background:var(--cyan)"></span>Web</span>
+            <span><span class="sw" style="background:repeating-linear-gradient(90deg,var(--text-muted) 0 4px,transparent 4px 7px)"></span>Combined</span>
+          </div>
+          <div class="pill-group" id="trendDaysGroup">
+            <button class="pill-btn" data-days="30">30D</button>
+            <button class="pill-btn active" data-days="90">90D</button>
+            <button class="pill-btn" data-days="all">All</button>
+          </div>
+        </div>
+      </div>
+      <div class="grid-even">
+        <div class="trend-panel">
+          <div class="trend-panel-head">
+            <span class="trend-panel-title">Daily Active Readers</span>
+            <span class="trend-panel-sub" id="trendUsersSub"></span>
+          </div>
+          <div id="trendUsersChart"><div class="trend-empty">Loading…</div></div>
+          <div class="trend-tip" id="trendUsersTip"></div>
+        </div>
+        <div class="trend-panel">
+          <div class="trend-panel-head">
+            <span class="trend-panel-title">Daily Reading Hours</span>
+            <span class="trend-panel-sub" id="trendHoursSub"></span>
+          </div>
+          <div id="trendHoursChart"><div class="trend-empty">Loading…</div></div>
+          <div class="trend-tip" id="trendHoursTip"></div>
+        </div>
+      </div>
+    </section>
+
     <section class="card">
       <div class="card-head">
         <div>
@@ -848,6 +900,8 @@
       stats: null,
       feedbackItems: [],
       token: localStorage.getItem('sb_ops_admin_token') || '',
+      trendDays: '90',
+      trends: null,
     };
 
     function esc(str) {
@@ -924,6 +978,142 @@
       document.getElementById('kpiPending').textContent = ov.feedback.pendingOwner;
       document.getElementById('kpiAutoActed').textContent = ov.feedback.autoActed;
       document.getElementById('kpiAutoSub').textContent = `Approved: ${ov.feedback.approved} · Resolved: ${ov.feedback.resolved || 0} · Dismissed: ${ov.feedback.dismissed}`;
+    }
+
+    // ---- Usage trend charts (dependency-free SVG) ----
+    // Axis max with 4 evenly spaced, round-numbered gridlines (e.g. 0/10/20/30/40).
+    function niceMax(v) {
+      if (v <= 0) return 4;
+      const raw = v / 4;
+      const p = Math.pow(10, Math.floor(Math.log10(raw)));
+      const n = raw / p;
+      return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p * 4;
+    }
+
+    function fmtDay(day, withYear) {
+      const d = new Date(`${day}T00:00:00Z`);
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC', ...(withYear ? { year: 'numeric' } : {}) });
+    }
+
+    function fmtHours(h) {
+      if (h <= 0) return '0h';
+      if (h < 1) return `${Math.round(h * 60)}m`;
+      return `${h.toFixed(h < 10 ? 1 : 0)}h`;
+    }
+
+    function renderTrendChart(containerId, tipId, days, lines, fmtVal) {
+      const host = document.getElementById(containerId);
+      const tip = document.getElementById(tipId);
+      const n = days.length;
+      const W = 560, H = 220, L = 38, R = 10, T = 10, B = 24;
+      const maxVal = niceMax(Math.max(0, ...lines.flatMap((ln) => ln.values)));
+      const x = (i) => L + (n <= 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (n - 1));
+      const y = (v) => T + (H - T - B) * (1 - v / maxVal);
+
+      let svg = `<svg class="trend-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+      for (let k = 0; k <= 4; k++) {
+        const v = (maxVal * k) / 4;
+        svg += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`;
+        svg += `<text x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${esc(fmtVal(v, true))}</text>`;
+      }
+      const ticks = Math.min(6, n);
+      for (let k = 0; k < ticks; k++) {
+        const i = ticks === 1 ? 0 : Math.round((k * (n - 1)) / (ticks - 1));
+        svg += `<text x="${x(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === ticks - 1 ? 'end' : 'middle'}">${esc(fmtDay(days[i]))}</text>`;
+      }
+      for (const ln of lines) {
+        const pts = ln.values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+        if (ln.fill) {
+          svg += `<polygon points="${x(0)},${y(0)} ${pts} ${x(n - 1)},${y(0)}" fill="${ln.color}" opacity="0.08"/>`;
+        }
+        svg += `<polyline points="${pts}" fill="none" stroke="${ln.color}" stroke-width="${ln.dash ? 1.4 : 2}" ${ln.dash ? 'stroke-dasharray="4 3" opacity="0.7"' : ''} stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+        if (n <= 45) {
+          ln.values.forEach((v, i) => {
+            if (!ln.dash && v > 0) svg += `<circle cx="${x(i)}" cy="${y(v)}" r="2.2" fill="${ln.color}"/>`;
+          });
+        }
+      }
+      svg += `<line id="${containerId}Cursor" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--border-strong)" stroke-width="1" opacity="0" vector-effect="non-scaling-stroke"/>`;
+      svg += `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="${containerId}Hit"/>`;
+      svg += `</svg>`;
+      host.innerHTML = svg;
+
+      const svgEl = host.querySelector('svg');
+      const cursor = document.getElementById(`${containerId}Cursor`);
+      const hit = document.getElementById(`${containerId}Hit`);
+      hit.addEventListener('mousemove', (e) => {
+        const rect = svgEl.getBoundingClientRect();
+        const vx = ((e.clientX - rect.left) / rect.width) * W;
+        const i = Math.max(0, Math.min(n - 1, Math.round(((vx - L) / (W - L - R)) * (n - 1))));
+        cursor.setAttribute('x1', x(i));
+        cursor.setAttribute('x2', x(i));
+        cursor.setAttribute('opacity', '1');
+        tip.innerHTML = `<strong>${esc(fmtDay(days[i], true))}</strong><br>` + lines
+          .map((ln) => `<span style="color:${ln.color}">●</span> ${esc(ln.label)}: <strong>${esc(fmtVal(ln.values[i]))}</strong>`)
+          .join('<br>');
+        tip.style.opacity = '1';
+        const panel = host.parentElement.getBoundingClientRect();
+        const px = e.clientX - panel.left;
+        tip.style.left = `${Math.min(px + 12, panel.width - tip.offsetWidth - 6)}px`;
+        tip.style.top = `${e.clientY - panel.top - tip.offsetHeight - 10}px`;
+      });
+      hit.addEventListener('mouseleave', () => {
+        tip.style.opacity = '0';
+        cursor.setAttribute('opacity', '0');
+      });
+    }
+
+    function renderTrends(trends) {
+      if (!trends || !trends.days) return;
+      const { days, series, totals } = trends;
+      const hasData = series.all.some((d) => d.events > 0);
+      if (!hasData) {
+        const empty = '<div class="trend-empty">No usage recorded in this window yet.</div>';
+        document.getElementById('trendUsersChart').innerHTML = empty;
+        document.getElementById('trendHoursChart').innerHTML = empty;
+        document.getElementById('trendUsersSub').textContent = '';
+        document.getElementById('trendHoursSub').textContent = '';
+        return;
+      }
+      const pick = (app, key) => series[app].map((d) => d[key]);
+      const mobile = 'var(--gold)', web = 'var(--cyan)', combined = 'var(--text-muted)';
+
+      renderTrendChart('trendUsersChart', 'trendUsersTip', days, [
+        { label: 'Combined', values: pick('all', 'users'), color: combined, dash: true },
+        { label: 'Web', values: pick('web', 'users'), color: web, fill: true },
+        { label: 'Mobile', values: pick('mobile', 'users'), color: mobile, fill: true },
+      ], (v, axis) => (axis ? String(Math.round(v)) : `${v} readers`));
+
+      renderTrendChart('trendHoursChart', 'trendHoursTip', days, [
+        { label: 'Combined', values: pick('all', 'hours'), color: combined, dash: true },
+        { label: 'Web', values: pick('web', 'hours'), color: web, fill: true },
+        { label: 'Mobile', values: pick('mobile', 'hours'), color: mobile, fill: true },
+      ], (v) => fmtHours(v));
+
+      const activeDays = Math.max(1, series.all.filter((d) => d.events > 0).length);
+      document.getElementById('trendUsersSub').textContent =
+        `Peak ${totals.all.peakUsers}/day · New: Mobile ${totals.mobile.newUsers} · Web ${totals.web.newUsers}`;
+      document.getElementById('trendHoursSub').textContent =
+        `Mobile ${fmtDuration(totals.mobile.timeMs)} · Web ${fmtDuration(totals.web.timeMs)} · ${fmtHours(totals.all.timeMs / 3_600_000 / activeDays)}/active day`;
+      const tz = trends.tzOffsetMinutes;
+      document.getElementById('trendDesc').textContent =
+        `Daily active readers and reading hours per app · ${fmtDay(days[0], true)} – ${fmtDay(days[days.length - 1], true)} · days in UTC${tz >= 0 ? '+' : '−'}${Math.abs(tz / 60)}.`;
+    }
+
+    async function refreshTrends() {
+      try {
+        state.trends = await apiFetch(`/api/dashboard/trends?days=${encodeURIComponent(state.trendDays)}`);
+        renderTrends(state.trends);
+      } catch (err) {
+        if (err.message !== 'Unauthorized') {
+          console.error('Trend refresh error:', err);
+          const msg = `<div class="trend-empty">Trend history unavailable: ${esc(err.message)}</div>`;
+          document.getElementById('trendUsersChart').innerHTML = msg;
+          document.getElementById('trendHoursChart').innerHTML = msg;
+          document.getElementById('trendUsersSub').textContent = '';
+          document.getElementById('trendHoursSub').textContent = '';
+        }
+      }
     }
 
     function renderBooksHeatmap(stats) {
@@ -1381,6 +1571,7 @@
         renderSpatialAndAreas(stats);
         renderCodicesAndJourney(stats);
         renderFeedbackList(state.feedbackItems);
+        refreshTrends();
       } catch (err) {
         if (err.message !== 'Unauthorized') {
           console.error('Refresh error:', err);
@@ -1407,6 +1598,10 @@
     bindPillGroup('rangeFilterGroup', 'range', (val) => {
       state.range = val;
       refreshAll();
+    });
+    bindPillGroup('trendDaysGroup', 'days', (val) => {
+      state.trendDays = val;
+      refreshTrends();
     });
     bindPillGroup('bookMetricGroup', 'metric', (val) => {
       state.bookMetric = val;

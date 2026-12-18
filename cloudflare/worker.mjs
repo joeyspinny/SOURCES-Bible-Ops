@@ -14,6 +14,20 @@ import {
   verifyEmailAction,
 } from '../emailNotifier.mjs';
 import { DASHBOARD_HTML } from './dashboardHtml.mjs';
+import {
+  COUNT_DAILY_USAGE_SQL,
+  DAILY_USAGE_SCHEMA_SQL,
+  DAY_MS,
+  ROLLUP_LOOKBACK_DAYS,
+  ROLLUP_SQL,
+  SELECT_DAILY_USAGE_SQL,
+  buildTrendSeries,
+  dayKey,
+  dayStartTs,
+  parseTrendDays,
+  parseTzOffsetMinutes,
+  rollupParams,
+} from '../usageTrends.mjs';
 
 const BOOK_BY_ID = new Map(BIBLE_BOOKS.map((b) => [b.id, b]));
 const BOOK_BY_NAME = new Map(BIBLE_BOOKS.map((b) => [b.name.toLowerCase(), b]));
@@ -692,6 +706,61 @@ async function getHealthStats(db) {
     feedbackAutoActed: fa?.c || 0,
     boxFlagsPending: bf?.c || 0,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Daily usage history (persisted per-day snapshots for trend charts)
+// ---------------------------------------------------------------------------
+
+let dailyUsageTableReady = false;
+let lastDailyRollupAt = 0;
+
+async function ensureDailyUsageTable(db) {
+  if (dailyUsageTableReady) return;
+  await db.prepare(DAILY_USAGE_SCHEMA_SQL).run();
+  dailyUsageTableReady = true;
+}
+
+/**
+ * Recompute daily_usage rows from raw events. On first run (empty table) this
+ * backfills the full event history; afterwards it refreshes only the last few
+ * days so older snapshots are preserved even if raw events are ever pruned.
+ */
+async function rollupDailyUsage(db, env, { full = false, now = Date.now() } = {}) {
+  await ensureDailyUsageTable(db);
+  const tzOffsetMinutes = parseTzOffsetMinutes(env?.USAGE_TZ_OFFSET_MINUTES);
+  let sinceTs = 0;
+  if (!full) {
+    const existing = await db.prepare(COUNT_DAILY_USAGE_SQL).first();
+    if ((existing?.c || 0) > 0) {
+      const today = dayKey(now, tzOffsetMinutes);
+      sinceTs = dayStartTs(today, tzOffsetMinutes) - (ROLLUP_LOOKBACK_DAYS - 1) * DAY_MS;
+    }
+  }
+  await db
+    .prepare(ROLLUP_SQL)
+    .bind(...rollupParams({ tzOffsetMinutes, sinceTs, now }))
+    .run();
+  lastDailyRollupAt = now;
+  return { sinceTs, tzOffsetMinutes };
+}
+
+async function getUsageTrends(db, env, { days = 90 } = {}) {
+  const now = Date.now();
+  // Keep "today" live between cron runs without hammering D1 on every 15s refresh.
+  if (now - lastDailyRollupAt > 60_000) {
+    await rollupDailyUsage(db, env, { now });
+  } else {
+    await ensureDailyUsageTable(db);
+  }
+  const tzOffsetMinutes = parseTzOffsetMinutes(env?.USAGE_TZ_OFFSET_MINUTES);
+  const window = parseTrendDays(days);
+  const startDay =
+    window === 'all'
+      ? '0000-00-00'
+      : dayKey(dayStartTs(dayKey(now, tzOffsetMinutes), tzOffsetMinutes) - (window - 1) * DAY_MS, tzOffsetMinutes);
+  const res = await db.prepare(SELECT_DAILY_USAGE_SQL).bind(startDay).all();
+  return buildTrendSeries(res?.results || [], { days: window, tzOffsetMinutes, now });
 }
 
 async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
@@ -5770,6 +5839,7 @@ export default {
       // Admin-protected routes
       if (
         pathname === '/api/dashboard/stats' ||
+        pathname === '/api/dashboard/trends' ||
         pathname === '/api/feedback' ||
         pathname.startsWith('/api/feedback/') ||
         pathname === '/api/box-flags' ||
@@ -5788,6 +5858,12 @@ export default {
         const range = url.searchParams.get('range') || 'all';
         const stats = await getDashboardStats(db, { app, range });
         return jsonResponse(request, env, 200, stats);
+      }
+
+      // GET /api/dashboard/trends?days=90|all — daily users + reading hours per app
+      if (request.method === 'GET' && pathname === '/api/dashboard/trends') {
+        const trends = await getUsageTrends(db, env, { days: url.searchParams.get('days') || 90 });
+        return jsonResponse(request, env, 200, trends);
       }
 
       // GET /api/feedback
@@ -5955,5 +6031,14 @@ export default {
       if (code >= 500) console.error('[cf-worker] request error:', err);
       return jsonResponse(request, env, code, { error: err?.message || 'Internal server error' });
     }
+  },
+
+  // Cron Trigger (see wrangler.toml [triggers]) — snapshot daily usage history.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      rollupDailyUsage(env.DB, env).catch((err) => {
+        console.error('[cf-worker] daily usage rollup failed:', err);
+      })
+    );
   },
 };

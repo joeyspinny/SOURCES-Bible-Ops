@@ -8,7 +8,7 @@ ENV HOST=0.0.0.0
 ENV DATA_DIR=/app/data
 
 COPY package.json ./
-COPY catalog.mjs db.mjs triageListener.mjs server.mjs ./
+COPY catalog.mjs db.mjs usageTrends.mjs triageListener.mjs server.mjs ./
 COPY public ./public
 
 RUN mkdir -p /app/data/uploads
