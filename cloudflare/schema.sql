@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS users (
   last_seen INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_users_first_seen ON users(first_seen, first_app);
+
 CREATE TABLE IF NOT EXISTS sessions (
   session_id TEXT PRIMARY KEY,
   anon_user_id TEXT NOT NULL,
@@ -21,6 +23,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_active_at INTEGER NOT NULL,
   total_dwell_ms INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_sessions_app_user ON sessions(app, anon_user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_app_last_active ON sessions(app, last_active_at, total_dwell_ms);
 
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,7 +47,10 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS idx_events_ts_user ON events(ts, anon_user_id);
 CREATE INDEX IF NOT EXISTS idx_events_app_ts ON events(app, ts);
+CREATE INDEX IF NOT EXISTS idx_events_app_ts_user ON events(app, ts, anon_user_id);
+CREATE INDEX IF NOT EXISTS idx_events_app_user_ts ON events(app, anon_user_id, ts);
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
 CREATE INDEX IF NOT EXISTS idx_events_screen ON events(screen);
 CREATE INDEX IF NOT EXISTS idx_events_book ON events(book_id);
@@ -242,6 +250,7 @@ CREATE INDEX IF NOT EXISTS idx_word_validations_ref ON word_validations(book_id,
 CREATE INDEX IF NOT EXISTS idx_word_validations_status_updated ON word_validations(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_word_validations_campaign ON word_validations(campaign_slug, status);
 CREATE INDEX IF NOT EXISTS idx_word_validations_campaign_tier ON word_validations(campaign_slug, moe_tier, status);
+CREATE INDEX IF NOT EXISTS idx_word_validations_status_valby ON word_validations(status, validated_by);
 
 CREATE TABLE IF NOT EXISTS word_validation_votes (
   id TEXT PRIMARY KEY,
