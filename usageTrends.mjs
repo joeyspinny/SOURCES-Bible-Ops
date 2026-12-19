@@ -62,8 +62,23 @@ FROM (
 ) e
 LEFT JOIN (
   SELECT date((first_ts + ?1) / 1000, 'unixepoch') AS day, app, COUNT(*) AS new_users
-  FROM (SELECT app, anon_user_id, MIN(ts) AS first_ts FROM events GROUP BY app, anon_user_id)
-  WHERE first_ts >= ?2
+  FROM (
+    SELECT ev.app, ev.anon_user_id, MIN(ev.ts) AS first_ts
+    FROM events ev
+    LEFT JOIN users u ON u.anon_user_id = ev.anon_user_id
+    WHERE ev.ts >= ?2
+      AND (
+        (u.first_app = ev.app AND u.first_seen >= ?2)
+        OR (
+          (u.anon_user_id IS NULL OR u.first_app != ev.app)
+          AND NOT EXISTS (
+            SELECT 1 FROM events p
+            WHERE p.app = ev.app AND p.anon_user_id = ev.anon_user_id AND p.ts < ?2
+          )
+        )
+      )
+    GROUP BY +ev.app, ev.anon_user_id
+  )
   GROUP BY day, app
 ) n ON n.day = e.day AND n.app = e.app
 UNION ALL
@@ -78,9 +93,9 @@ FROM (
   GROUP BY day
 ) e
 LEFT JOIN (
-  SELECT date((first_ts + ?1) / 1000, 'unixepoch') AS day, COUNT(*) AS new_users
-  FROM (SELECT anon_user_id, MIN(ts) AS first_ts FROM events GROUP BY anon_user_id)
-  WHERE first_ts >= ?2
+  SELECT date((first_seen + ?1) / 1000, 'unixepoch') AS day, COUNT(*) AS new_users
+  FROM users
+  WHERE first_seen >= ?2
   GROUP BY day
 ) n ON n.day = e.day
 `;

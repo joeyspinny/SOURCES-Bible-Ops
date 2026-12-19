@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import worker from './cloudflare/worker.mjs';
+import { ROLLUP_SQL, dayKey } from './usageTrends.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2188,6 +2189,469 @@ async function runTests() {
       assert.equal(urOnValidated.xpEarned, 10);
     } finally {
       db5.sqlite.close();
+    }
+
+    // 15. Caching (in-isolate TTL + Cloudflare caches.default + write invalidation) & single-scan GET /api/campaigns + getValidationPoolStats()
+    const db6 = createMockD1();
+    const wrapDbWithCounter = (innerDb) => {
+      const queries = [];
+      const wrapStmt = (stmt) => ({
+        ...stmt,
+        bind(...args) {
+          return wrapStmt(stmt.bind(...args));
+        },
+        async first(colName) {
+          queries.push(stmt._sql);
+          return stmt.first(colName);
+        },
+        async all() {
+          queries.push(stmt._sql);
+          return stmt.all();
+        },
+        async run() {
+          queries.push(stmt._sql);
+          return stmt.run();
+        },
+      });
+      return {
+        sqlite: innerDb.sqlite,
+        queries,
+        resetQueries() {
+          queries.length = 0;
+        },
+        prepare(sql) {
+          return wrapStmt(innerDb.prepare(sql));
+        },
+        async batch(stmts) {
+          for (const st of stmts) queries.push(st._sql);
+          return innerDb.batch(stmts);
+        },
+      };
+    };
+
+    const createMockEdgeCache = () => {
+      const store = new Map();
+      return {
+        store,
+        async match(req) {
+          const key = typeof req === 'string' ? req : req.url;
+          const entry = store.get(key);
+          return entry ? entry.clone() : undefined;
+        },
+        async put(req, res) {
+          const key = typeof req === 'string' ? req : req.url;
+          store.set(key, res.clone());
+        },
+        async delete(req) {
+          const key = typeof req === 'string' ? req : req.url;
+          return store.delete(key);
+        },
+      };
+    };
+
+    const originalCaches = globalThis.caches;
+    const mockEdgeCache = createMockEdgeCache();
+    globalThis.caches = { default: mockEdgeCache };
+
+    try {
+      const db6IsolateA = wrapDbWithCounter(db6);
+      const db6IsolateB = wrapDbWithCounter(db6); // Shares underlying sqlite, empty isolate cache -> exercises caches.default
+      const env6A = { ...env, DB: db6IsolateA };
+      const env6B = { ...env, DB: db6IsolateB };
+      const call6A = (pathname, opts = {}) =>
+        worker.fetch(
+          new Request(`${baseUrl}${pathname}`, {
+            method: opts.method || 'GET',
+            headers: opts.headers || {},
+            body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          }),
+          env6A,
+          ctx
+        );
+      const call6B = (pathname, opts = {}) =>
+        worker.fetch(
+          new Request(`${baseUrl}${pathname}`, {
+            method: opts.method || 'GET',
+            headers: opts.headers || {},
+            body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          }),
+          env6B,
+          ctx
+        );
+
+      const seedRes6 = await call6A('/api/validations/seed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: {
+          items: [
+            {
+              wordKey: 'leningrad-codex:jonah:1:1:0',
+              manuscriptId: 'leningrad-codex',
+              manuscriptName: 'Leningrad Codex',
+              language: 'Hebrew',
+              imagePath: '/images/leningrad/jonah_1.jpg',
+              bookId: 'jonah',
+              chapter: 1,
+              verse: 1,
+              wordIdx: 0,
+              origWord: 'וַיְהִי',
+              gloss: 'Now it came to pass',
+              moeTier: 'tier1_consensus',
+              aiBoxPct: { x: 10, y: 10, w: 5, h: 3 },
+            },
+            {
+              wordKey: 'leningrad-codex:jonah:1:1:1',
+              manuscriptId: 'leningrad-codex',
+              manuscriptName: 'Leningrad Codex',
+              language: 'Hebrew',
+              imagePath: '/images/leningrad/jonah_1.jpg',
+              bookId: 'jonah',
+              chapter: 1,
+              verse: 1,
+              wordIdx: 1,
+              origWord: 'דְּבַר',
+              gloss: 'the word of',
+              moeTier: 'tier1_consensus',
+              aiBoxPct: { x: 16, y: 10, w: 5, h: 3 },
+            },
+          ],
+        },
+      });
+      assert.equal(seedRes6.status, 200);
+
+      // 15a. First GET /api/campaigns -> MISS, single scan of word_validations, public max-age=30 SWR=60
+      db6IsolateA.resetQueries();
+      const campMiss = await call6A('/api/campaigns');
+      assert.equal(campMiss.status, 200);
+      assert.equal(campMiss.headers.get('X-Cache'), 'MISS');
+      assert.equal(
+        campMiss.headers.get('Cache-Control'),
+        'public, max-age=30, stale-while-revalidate=60'
+      );
+      const wordValScans = db6IsolateA.queries.filter(
+        (q) => /\bFROM\s+word_validations\b/i.test(q) && !/\bINNER\s+JOIN\b/i.test(q)
+      );
+      assert.equal(
+        wordValScans.length,
+        1,
+        'GET /api/campaigns must scan word_validations only once (single pass)'
+      );
+      const campMissJson = await campMiss.json();
+      assert.equal(campMissJson.globalStats.totalWords, 2);
+      assert.equal(campMissJson.globalStats.confirmedWords, 0);
+
+      // 15b. Repeat GET /api/campaigns on same isolate -> HIT-ISOLATE with 0 D1 queries
+      db6IsolateA.resetQueries();
+      const campIsoHit = await call6A('/api/campaigns');
+      assert.equal(campIsoHit.status, 200);
+      assert.equal(campIsoHit.headers.get('X-Cache'), 'HIT-ISOLATE');
+      assert.equal(db6IsolateA.queries.length, 0, 'Isolate cache hit must execute 0 D1 queries');
+
+      // 15c. Cold second isolate -> HIT-EDGE from caches.default with 0 D1 queries
+      db6IsolateB.resetQueries();
+      const campEdgeHit = await call6B('/api/campaigns');
+      assert.equal(campEdgeHit.status, 200);
+      assert.equal(campEdgeHit.headers.get('X-Cache'), 'HIT-EDGE');
+      assert.equal(db6IsolateB.queries.length, 0, 'Edge cache hit must execute 0 D1 queries');
+
+      // 15d. getValidationPoolStats() warmed from campaigns & cached for 60s on /api/validations/pool
+      db6IsolateA.resetQueries();
+      const poolRes1 = await call6A('/api/validations/pool?book=jonah');
+      assert.equal(poolRes1.status, 200);
+      const poolStatsQueryCount = db6IsolateA.queries.filter(
+        (q) => /SUM\(CASE WHEN status = 'validated'/i.test(q) && !/GROUP BY manuscript_id/i.test(q)
+      ).length;
+      assert.equal(
+        poolStatsQueryCount,
+        0,
+        'getValidationPoolStats() should serve from 60s isolate cache without re-scanning word_validations'
+      );
+
+      // 15e. Write invalidation: vote invalidates both isolate & caches.default and poolStats
+      const vote6 = await call6A('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: {
+          wordKey: 'leningrad-codex:jonah:1:1:0',
+          verdict: 'yes',
+          voterUid: 'u_cache_1',
+          contributorName: 'Scribe Cache',
+        },
+      });
+      assert.equal(vote6.status, 200);
+      const vote6Json = await vote6.json();
+      assert.equal(vote6Json.poolStats.validatedCount, 1, 'poolStats cache invalidated on vote');
+      assert.equal(
+        mockEdgeCache.store.has(`${baseUrl}/__cache/api/campaigns`),
+        false,
+        'caches.default entry for /api/campaigns must be deleted on vote'
+      );
+
+      db6IsolateA.resetQueries();
+      const campAfterVote = await call6A('/api/campaigns');
+      assert.equal(campAfterVote.headers.get('X-Cache'), 'MISS');
+      const campAfterVoteJson = await campAfterVote.json();
+      assert.equal(campAfterVoteJson.globalStats.confirmedWords, 1);
+      assert.equal(campAfterVoteJson.globalStats.totalVotes, 1);
+
+      // Contributor profile update also invalidates /api/campaigns cache
+      await call6A('/api/contributors/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { voterUid: 'u_cache_1', displayName: 'Renamed Scribe' },
+      });
+      const campAfterProfile = await call6A('/api/campaigns');
+      assert.equal(campAfterProfile.headers.get('X-Cache'), 'MISS');
+      const campAfterProfileJson = await campAfterProfile.json();
+      assert.equal(campAfterProfileJson.leaderboard[0].displayName, 'Renamed Scribe');
+
+      // 16. /api/dashboard/stats single-scan optimization + 120s query-param cache + feedback invalidation
+      const now6 = Date.now();
+      await call6A('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'mobile',
+          anonUserId: 'u_ana_m1',
+          sessionId: 's_ana_m1',
+          events: [
+            { type: 'scroll_open', screen: 'scroll', bookId: 'jonah', durationMs: 4000, ts: now6 - 1000 },
+            { type: 'click', screen: 'scroll', bookId: 'jonah', nx: 0.5, ny: 0.5, ts: now6 - 500 },
+          ],
+        },
+      });
+      await call6A('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'web',
+          anonUserId: 'u_ana_w1',
+          sessionId: 's_ana_w1',
+          events: [
+            { type: 'page_view', screen: 'landing', durationMs: 2500, ts: now6 - 3 * 86_400_000 },
+          ],
+        },
+      });
+
+      // Cold isolate B: first GET /api/dashboard/stats?app=all&range=all -> MISS, at most 2 events queries (1 scan + LIMIT 20)
+      db6IsolateB.resetQueries();
+      const dashMiss = await call6B('/api/dashboard/stats?app=all&range=all', {
+        headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+      });
+      assert.equal(dashMiss.status, 200);
+      assert.equal(dashMiss.headers.get('X-Cache'), 'MISS');
+      const eventsQueriesCount = db6IsolateB.queries.filter((q) => /\bFROM\s+events\b/i.test(q)).length;
+      assert.ok(
+        eventsQueriesCount <= 2,
+        `Expected <=2 queries against events (1 scan + 1 LIMIT 20), got ${eventsQueriesCount}`
+      );
+      const dashMissJson = await dashMiss.json();
+      assert.equal(dashMissJson.overview.totalEvents, 3);
+      assert.equal(dashMissJson.overview.totalClicks, 1);
+      assert.equal(dashMissJson.overview.appSplit.mobile.events, 2);
+      assert.equal(dashMissJson.overview.appSplit.web.events, 1);
+
+      // Repeat same query params on isolate B -> HIT-ISOLATE with 0 D1 queries
+      db6IsolateB.resetQueries();
+      const dashIsoHit = await call6B('/api/dashboard/stats?app=all&range=all', {
+        headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+      });
+      assert.equal(dashIsoHit.headers.get('X-Cache'), 'HIT-ISOLATE');
+      assert.equal(db6IsolateB.queries.length, 0);
+
+      // Different query params -> separate cache key -> MISS, filtered accurately
+      const dashMobile24h = await call6B('/api/dashboard/stats?app=mobile&range=24h', {
+        headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+      });
+      assert.equal(dashMobile24h.headers.get('X-Cache'), 'MISS');
+      const dashMobileJson = await dashMobile24h.json();
+      assert.equal(dashMobileJson.overview.totalEvents, 2);
+      assert.equal(dashMobileJson.overview.uniqueUsersAllTime, 1);
+
+      // Isolate A (cold for dashboard stats) hits caches.default -> HIT-EDGE with 0 D1 queries
+      db6IsolateA.resetQueries();
+      const dashEdgeHit = await call6A('/api/dashboard/stats?app=all&range=all', {
+        headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+      });
+      assert.equal(dashEdgeHit.headers.get('X-Cache'), 'HIT-EDGE');
+      assert.equal(db6IsolateA.queries.length, 0);
+
+      // Feedback write invalidates dashboard stats cache across isolate & edge
+      const fbInvalidateRes = await call6A('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'web',
+          anonUserId: 'u_ana_w1',
+          sessionId: 's_ana_w1',
+          category: 'UI',
+          text: 'Small typo in header',
+        },
+      });
+      assert.equal(fbInvalidateRes.status, 201);
+      await Promise.allSettled(waitUntilPromises);
+
+      const dashAfterFb = await call6A('/api/dashboard/stats?app=all&range=all', {
+        headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+      });
+      assert.equal(dashAfterFb.headers.get('X-Cache'), 'MISS');
+      const dashAfterFbJson = await dashAfterFb.json();
+      assert.equal(dashAfterFbJson.overview.feedback.total, 1);
+
+      // 17. Covering indexes, optimized daily_usage cron query plan, and batched 30d events retention pruning
+      const indexNames = new Set(
+        db6.sqlite
+          .prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`)
+          .all()
+          .map((r) => r.name)
+      );
+      for (const expectedIdx of [
+        'idx_events_ts_user',
+        'idx_events_app_ts_user',
+        'idx_events_app_user_ts',
+        'idx_users_first_seen',
+        'idx_sessions_app_user',
+        'idx_sessions_app_last_active',
+        'idx_word_validations_status_valby',
+      ]) {
+        assert.ok(indexNames.has(expectedIdx), `Missing covering index ${expectedIdx}`);
+      }
+
+      // Verify ROLLUP_SQL uses covering index SEARCH rather than full-table SCAN on events/users
+      const planRows = db6.sqlite
+        .prepare(
+          'EXPLAIN QUERY PLAN ' +
+            ROLLUP_SQL.replace(/^INSERT OR REPLACE INTO daily_usage \([^)]+\)\s*/i, '')
+        )
+        .all(-480 * 60_000, now6 - 3 * 86_400_000, now6);
+      const planDetails = planRows.map((r) => r.detail).join('\n');
+      assert.ok(
+        planDetails.includes('SEARCH users USING COVERING INDEX idx_users_first_seen'),
+        `Expected ROLLUP_SQL to use idx_users_first_seen, got:\n${planDetails}`
+      );
+      assert.ok(
+        !/\bSCAN\s+(?:events|ev|users)\b/i.test(planDetails),
+        `ROLLUP_SQL should not full-scan events or users:\n${planDetails}`
+      );
+
+      // Seed 2,005 raw events at 35 days ago (>30d retention) + verify batched LIMIT 2000 pruning
+      const db7 = createMockD1();
+      try {
+        // Drop covering indexes on db7 to verify ensureSchema() creates them dynamically
+        db7.sqlite.exec(`
+          DROP INDEX IF EXISTS idx_events_ts_user;
+          DROP INDEX IF EXISTS idx_events_app_ts_user;
+          DROP INDEX IF EXISTS idx_events_app_user_ts;
+          DROP INDEX IF EXISTS idx_users_first_seen;
+          DROP INDEX IF EXISTS idx_sessions_app_user;
+          DROP INDEX IF EXISTS idx_sessions_app_last_active;
+          DROP INDEX IF EXISTS idx_word_validations_status_valby;
+        `);
+        const oldTs = now6 - 35 * 86_400_000;
+        const oldDay = dayKey(oldTs, -480);
+        db7.sqlite
+          .prepare(
+            `INSERT INTO users (anon_user_id, first_app, last_app, first_seen, last_seen)
+             VALUES ('u_old_1', 'mobile', 'mobile', ?, ?), ('u_recent_1', 'web', 'web', ?, ?)`
+          )
+          .run(oldTs, oldTs, now6 - 1000, now6 - 1000);
+        db7.sqlite
+          .prepare(
+            `INSERT INTO sessions (session_id, anon_user_id, app, started_at, last_active_at, total_dwell_ms)
+             VALUES ('s_old_1', 'u_old_1', 'mobile', ?, ?, 60000), ('s_recent_1', 'u_recent_1', 'web', ?, ?, 30000)`
+          )
+          .run(oldTs, oldTs, now6 - 1000, now6 - 1000);
+
+        const insEv = db7.sqlite.prepare(
+          `INSERT INTO events (app, anon_user_id, session_id, type, screen, duration_ms, ts)
+           VALUES (?, ?, ?, 'click', 'scroll', ?, ?)`
+        );
+        db7.sqlite.exec('BEGIN IMMEDIATE');
+        for (let i = 0; i < 2005; i += 1) {
+          insEv.run('mobile', 'u_old_1', 's_old_1', 100, oldTs + i);
+        }
+        insEv.run('web', 'u_recent_1', 's_recent_1', 5000, now6 - 3_600_000);
+        insEv.run('web', 'u_recent_1', 's_recent_1', 5000, now6 - 1000);
+        db7.sqlite.exec('COMMIT');
+
+        const env7 = { ...env, DB: db7, USAGE_TZ_OFFSET_MINUTES: '-480' };
+        // Run 1: refreshes daily_usage first, then prunes at most 2000 expired events (leaving 5 old + 2 recent = 7)
+        await worker.scheduled({ cron: '7 * * * *' }, env7, ctx);
+        const db7Indexes = new Set(
+          db7.sqlite
+            .prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`)
+            .all()
+            .map((r) => r.name)
+        );
+        assert.ok(db7Indexes.has('idx_events_ts_user'), 'ensureSchema() must recreate idx_events_ts_user');
+        assert.ok(db7Indexes.has('idx_users_first_seen'), 'ensureSchema() must recreate idx_users_first_seen');
+        assert.ok(db7Indexes.has('idx_events_app_user_ts'), 'ensureSchema() must recreate idx_events_app_user_ts');
+        assert.ok(db7Indexes.has('idx_events_app_ts_user'), 'ensureSchema() must recreate idx_events_app_ts_user');
+        const countAfterRun1 = db7.sqlite.prepare(`SELECT COUNT(*) AS c FROM events`).get().c;
+        assert.equal(
+          countAfterRun1,
+          7,
+          'First cron run must prune at most 2000 expired events (2005 old + 2 recent -> 7 left)'
+        );
+        const oldDailyRow = db7.sqlite
+          .prepare(`SELECT users, new_users, events FROM daily_usage WHERE day = ? AND app = 'mobile'`)
+          .get(oldDay);
+        assert.ok(oldDailyRow, 'daily_usage snapshot must be written before old events are pruned');
+        assert.equal(oldDailyRow.users, 1);
+        assert.equal(oldDailyRow.new_users, 1);
+        assert.equal(oldDailyRow.events, 2005);
+
+        // Run 2: prunes remaining 5 expired events, leaving only the 2 recent events
+        await worker.scheduled({ cron: '7 * * * *' }, env7, ctx);
+        const countAfterRun2 = db7.sqlite.prepare(`SELECT COUNT(*) AS c FROM events`).get().c;
+        assert.equal(countAfterRun2, 2, 'Second cron run must prune remaining 5 expired events');
+
+        // Verify EXPLAIN QUERY PLAN for need7dQuery and ROLLUP_SQL after ANALYZE on a populated multi-row table
+        db7.sqlite.exec('BEGIN IMMEDIATE');
+        for (let i = 0; i < 400; i += 1) {
+          insEv.run(i % 2 ? 'mobile' : 'web', `u_pop_${i % 25}`, 's_recent_1', 100, now6 - (i % 20) * 86_400_000);
+        }
+        db7.sqlite.exec('COMMIT');
+        db7.sqlite.exec('ANALYZE');
+
+        const need7dAllPlan = db7.sqlite
+          .prepare(
+            'EXPLAIN QUERY PLAN SELECT COUNT(DISTINCT +anon_user_id) AS c FROM events WHERE ts >= ?'
+          )
+          .all(now6 - 7 * 86_400_000)
+          .map((r) => r.detail)
+          .join('\n');
+        assert.ok(
+          need7dAllPlan.includes('SEARCH events USING COVERING INDEX idx_events_ts_user'),
+          `Expected 7d all-app query to use idx_events_ts_user, got:\n${need7dAllPlan}`
+        );
+
+        const need7dAppPlan = db7.sqlite
+          .prepare(
+            'EXPLAIN QUERY PLAN SELECT COUNT(DISTINCT +anon_user_id) AS c FROM events WHERE app = ? AND ts >= ?'
+          )
+          .all('mobile', now6 - 7 * 86_400_000)
+          .map((r) => r.detail)
+          .join('\n');
+        assert.ok(
+          need7dAppPlan.includes('SEARCH events USING COVERING INDEX idx_events_app_ts_user'),
+          `Expected 7d app-filtered query to use idx_events_app_ts_user, got:\n${need7dAppPlan}`
+        );
+
+        const oldDailyRowAfter = db7.sqlite
+          .prepare(`SELECT users, new_users, events FROM daily_usage WHERE day = ? AND app = 'mobile'`)
+          .get(oldDay);
+        assert.equal(
+          oldDailyRowAfter.events,
+          2005,
+          'Historical daily_usage snapshot must survive after old raw events are pruned'
+        );
+      } finally {
+        db7.sqlite.close();
+      }
+    } finally {
+      globalThis.caches = originalCaches;
+      db6.sqlite.close();
     }
 
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');

@@ -202,13 +202,146 @@ function getCorsHeaders(request, env) {
   };
 }
 
-function jsonResponse(request, env, status, payload) {
+function jsonResponse(request, env, status, payload, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       ...getCorsHeaders(request, env),
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
+    },
+  });
+}
+
+const CAMPAIGNS_CACHE_TTL_MS = 60_000;
+const POOL_STATS_CACHE_TTL_MS = 60_000;
+const DASHBOARD_STATS_CACHE_TTL_MS = 120_000;
+const CAMPAIGNS_CACHE_CONTROL = 'public, max-age=30, stale-while-revalidate=60';
+const DASHBOARD_APPS = ['all', 'mobile', 'web'];
+const DASHBOARD_RANGES = ['all', '24h', '7d', '30d'];
+
+// Per-DB in-isolate TTL cache so distinct DB instances (e.g., tests) stay isolated
+// while a single Worker isolate caches hot reads across requests.
+const isolateCacheByDb = new WeakMap();
+
+function getDbCacheMap(db) {
+  if (!db || (typeof db !== 'object' && typeof db !== 'function')) return null;
+  let map = isolateCacheByDb.get(db);
+  if (!map) {
+    map = new Map();
+    isolateCacheByDb.set(db, map);
+  }
+  return map;
+}
+
+function getIsolateCache(db, key, now = Date.now()) {
+  const map = getDbCacheMap(db);
+  if (!map) return null;
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    map.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setIsolateCache(db, key, value, ttlMs, now = Date.now()) {
+  const map = getDbCacheMap(db);
+  if (!map) return;
+  map.set(key, { value, expiresAt: now + ttlMs });
+}
+
+function deleteIsolateCacheByPrefix(db, prefix) {
+  const map = getDbCacheMap(db);
+  if (!map) return;
+  for (const k of map.keys()) {
+    if (k === prefix || k.startsWith(prefix)) {
+      map.delete(k);
+    }
+  }
+}
+
+function getEdgeCache() {
+  try {
+    return typeof globalThis.caches !== 'undefined' && globalThis.caches?.default
+      ? globalThis.caches.default
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function edgeCacheUrl(origin, cachePath) {
+  const safeOrigin = String(origin || 'https://ops-cache.internal').replace(/\/$/, '');
+  return `${safeOrigin}/__cache${cachePath}`;
+}
+
+async function matchEdgeCache(origin, cachePath) {
+  const edge = getEdgeCache();
+  if (!edge) return null;
+  try {
+    const req = new Request(edgeCacheUrl(origin, cachePath), { method: 'GET' });
+    const res = await edge.match(req);
+    if (!res) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+
+async function putEdgeCache(origin, cachePath, bodyText, ttlSeconds) {
+  const edge = getEdgeCache();
+  if (!edge) return;
+  try {
+    const req = new Request(edgeCacheUrl(origin, cachePath), { method: 'GET' });
+    const res = new Response(bodyText, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': `public, max-age=${ttlSeconds}`,
+      },
+    });
+    await edge.put(req, res);
+  } catch {}
+}
+
+async function deleteEdgeCache(origin, cachePaths) {
+  const edge = getEdgeCache();
+  if (!edge) return;
+  await Promise.all(
+    cachePaths.map((p) =>
+      edge.delete(new Request(edgeCacheUrl(origin, p), { method: 'GET' })).catch(() => {})
+    )
+  );
+}
+
+async function invalidateValidationCaches(db, origin) {
+  deleteIsolateCacheByPrefix(db, 'pool_stats');
+  deleteIsolateCacheByPrefix(db, 'campaigns_summary');
+  await deleteEdgeCache(origin, ['/api/campaigns']);
+}
+
+async function invalidateDashboardStatsCache(db, origin) {
+  deleteIsolateCacheByPrefix(db, 'dashboard_stats:');
+  const paths = [];
+  for (const app of DASHBOARD_APPS) {
+    for (const range of DASHBOARD_RANGES) {
+      paths.push(`/api/dashboard/stats?app=${app}&range=${range}`);
+    }
+  }
+  await deleteEdgeCache(origin, paths);
+}
+
+function cachedJsonResponse(request, env, bodyText, { cacheControl = 'no-store', cacheStatus = 'MISS' } = {}) {
+  return new Response(bodyText, {
+    status: 200,
+    headers: {
+      ...getCorsHeaders(request, env),
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': cacheControl,
+      'X-Cache': cacheStatus,
     },
   });
 }
@@ -712,21 +845,60 @@ async function getHealthStats(db) {
 // Daily usage history (persisted per-day snapshots for trend charts)
 // ---------------------------------------------------------------------------
 
-let dailyUsageTableReady = false;
-let lastDailyRollupAt = 0;
+const EVENTS_RETENTION_DAYS = 30;
+const EVENTS_PRUNE_BATCH_LIMIT = 2000;
+
+const ensuredSchemaDbs = new WeakSet();
+const ensuredDailyUsageDbs = new WeakSet();
+const lastDailyRollupByDb = new WeakMap();
+
+async function ensureSchema(db) {
+  if (!db || ensuredSchemaDbs.has(db)) return;
+  const statements = [
+    DAILY_USAGE_SCHEMA_SQL,
+    `CREATE INDEX IF NOT EXISTS idx_events_ts_user ON events(ts, anon_user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_events_app_ts_user ON events(app, ts, anon_user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_events_app_user_ts ON events(app, anon_user_id, ts)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_first_seen ON users(first_seen, first_app)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_app_user ON sessions(app, anon_user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_app_last_active ON sessions(app, last_active_at, total_dwell_ms)`,
+    `CREATE INDEX IF NOT EXISTS idx_word_validations_status_valby ON word_validations(status, validated_by)`,
+  ];
+  try {
+    if (typeof db.batch === 'function') {
+      await db.batch(statements.map((sql) => db.prepare(sql)));
+    } else {
+      for (const sql of statements) {
+        await db.prepare(sql).run();
+      }
+    }
+    ensuredDailyUsageDbs.add(db);
+    ensuredSchemaDbs.add(db);
+  } catch (err) {
+    // Fallback per-statement for partial mock DBs in isolated tests
+    for (const sql of statements) {
+      try {
+        await db.prepare(sql).run();
+      } catch {}
+    }
+    ensuredSchemaDbs.add(db);
+  }
+}
 
 async function ensureDailyUsageTable(db) {
-  if (dailyUsageTableReady) return;
+  if (!db || ensuredDailyUsageDbs.has(db)) return;
   await db.prepare(DAILY_USAGE_SCHEMA_SQL).run();
-  dailyUsageTableReady = true;
+  ensuredDailyUsageDbs.add(db);
 }
 
 /**
- * Recompute daily_usage rows from raw events. On first run (empty table) this
- * backfills the full event history; afterwards it refreshes only the last few
- * days so older snapshots are preserved even if raw events are ever pruned.
+ * Recompute daily_usage rows from raw events + users(first_seen, first_app).
+ * On first run (empty table) this backfills the full event history; afterwards
+ * it refreshes only the last few days so older snapshots are preserved even
+ * after old raw events are pruned.
  */
 async function rollupDailyUsage(db, env, { full = false, now = Date.now() } = {}) {
+  await ensureSchema(db);
   await ensureDailyUsageTable(db);
   const tzOffsetMinutes = parseTzOffsetMinutes(env?.USAGE_TZ_OFFSET_MINUTES);
   let sinceTs = 0;
@@ -741,14 +913,52 @@ async function rollupDailyUsage(db, env, { full = false, now = Date.now() } = {}
     .prepare(ROLLUP_SQL)
     .bind(...rollupParams({ tzOffsetMinutes, sinceTs, now }))
     .run();
-  lastDailyRollupAt = now;
+  lastDailyRollupByDb.set(db, now);
   return { sinceTs, tzOffsetMinutes };
+}
+
+/**
+ * Rolling retention cleanup: delete raw events older than 30 days in bounded
+ * batches (LIMIT 2000) AFTER daily_usage has been refreshed so rows_written
+ * never spikes and historical trend summaries remain intact.
+ */
+async function pruneExpiredEvents(
+  db,
+  env,
+  {
+    now = Date.now(),
+    retentionDays = EVENTS_RETENTION_DAYS,
+    limit = EVENTS_PRUNE_BATCH_LIMIT,
+  } = {}
+) {
+  const parsedDays = Number.parseInt(String(env?.EVENTS_RETENTION_DAYS ?? retentionDays), 10);
+  const safeDays = Number.isFinite(parsedDays) && parsedDays >= 7 ? parsedDays : EVENTS_RETENTION_DAYS;
+  const safeLimit = Math.max(1, Math.min(10_000, Number(limit) || EVENTS_PRUNE_BATCH_LIMIT));
+  const cutoffTs = now - safeDays * DAY_MS;
+
+  const res = await db
+    .prepare(
+      `DELETE FROM events
+       WHERE id IN (
+         SELECT id FROM events WHERE ts < ? ORDER BY ts ASC LIMIT ?
+       )`
+    )
+    .bind(cutoffTs, safeLimit)
+    .run();
+
+  return {
+    deleted: Number(res?.meta?.changes || 0),
+    cutoffTs,
+    retentionDays: safeDays,
+    limit: safeLimit,
+  };
 }
 
 async function getUsageTrends(db, env, { days = 90 } = {}) {
   const now = Date.now();
+  const lastRollup = lastDailyRollupByDb.get(db) || 0;
   // Keep "today" live between cron runs without hammering D1 on every 15s refresh.
-  if (now - lastDailyRollupAt > 60_000) {
+  if (now - lastRollup > 60_000) {
     await rollupDailyUsage(db, env, { now });
   } else {
     await ensureDailyUsageTable(db);
@@ -763,7 +973,16 @@ async function getUsageTrends(db, env, { days = 90 } = {}) {
   return buildTrendSeries(res?.results || [], { days: window, tzOffsetMinutes, now });
 }
 
+const AREA_VIEW_TYPES = new Set([
+  'page_view',
+  'scroll_open',
+  'verse_open',
+  'codex_open',
+  'journey_step',
+]);
+
 async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
+  await ensureSchema(db);
   const now = Date.now();
   const appFilter = app === 'mobile' || app === 'web' ? app : null;
   let sinceTs = 0;
@@ -771,15 +990,18 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
   else if (range === '7d') sinceTs = now - 7 * 24 * 60 * 60 * 1000;
   else if (range === '30d') sinceTs = now - 30 * 24 * 60 * 60 * 1000;
 
+  const ts24h = now - 86_400_000;
+  const ts7d = now - 7 * 86_400_000;
+
   const whereParts = [];
-  const params = [];
+  const evParams = [];
   if (appFilter) {
     whereParts.push(`app = ?`);
-    params.push(appFilter);
+    evParams.push(appFilter);
   }
   if (sinceTs > 0) {
     whereParts.push(`ts >= ?`);
-    params.push(sinceTs);
+    evParams.push(sinceTs);
   }
   const evWhere = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
 
@@ -795,66 +1017,43 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
   }
   const sessWhere = sessWhereParts.length ? `WHERE ${sessWhereParts.join(' AND ')}` : '';
 
-  const splitWhere = sinceTs > 0 ? `WHERE ts >= ?` : '';
-  const splitParams = sinceTs > 0 ? [sinceTs] : [];
+  // Single scan over events in the requested window (`sinceTs` across all apps)
+  // computes appSplit, evAgg, booksHeatmap, areasHeatmap, spatialHeatmaps,
+  // topCodices, journeyFunnel, plus unique24h (and unique7d unless range==='24h').
+  const scanWhere = sinceTs > 0 ? `WHERE ts >= ?` : '';
+  const scanParams = sinceTs > 0 ? [sinceTs] : [];
+  const need7dQuery = range === '24h';
 
   const [
     uniqueAllRow,
-    unique24hRow,
-    unique7dRow,
+    unique7dExtraRow,
     sessAgg,
-    evAgg,
-    splitRes,
     fbCounts,
-    bookRes,
-    areaRes,
-    clickPointRes,
-    codexRes,
-    journeyRes,
+    eventsRes,
     recentRes,
   ] = await Promise.all([
-    db
-      .prepare(
-        appFilter
-          ? `SELECT COUNT(DISTINCT anon_user_id) AS c FROM events WHERE app = ?`
-          : `SELECT COUNT(*) AS c FROM users`
-      )
-      .bind(...(appFilter ? [appFilter] : []))
-      .first(),
-    db
-      .prepare(
-        appFilter
-          ? `SELECT COUNT(DISTINCT anon_user_id) AS c FROM events WHERE app = ? AND ts >= ?`
-          : `SELECT COUNT(DISTINCT anon_user_id) AS c FROM events WHERE ts >= ?`
-      )
-      .bind(...(appFilter ? [appFilter, now - 86_400_000] : [now - 86_400_000]))
-      .first(),
-    db
-      .prepare(
-        appFilter
-          ? `SELECT COUNT(DISTINCT anon_user_id) AS c FROM events WHERE app = ? AND ts >= ?`
-          : `SELECT COUNT(DISTINCT anon_user_id) AS c FROM events WHERE ts >= ?`
-      )
-      .bind(...(appFilter ? [appFilter, now - 7 * 86_400_000] : [now - 7 * 86_400_000]))
-      .first(),
+    appFilter
+      ? db
+          .prepare(`SELECT COUNT(DISTINCT anon_user_id) AS c FROM sessions WHERE app = ?`)
+          .bind(appFilter)
+          .first()
+      : db.prepare(`SELECT COUNT(*) AS c FROM users`).first(),
+    need7dQuery
+      ? db
+          .prepare(
+            appFilter
+              ? `SELECT COUNT(DISTINCT +anon_user_id) AS c FROM events WHERE app = ? AND ts >= ?`
+              : `SELECT COUNT(DISTINCT +anon_user_id) AS c FROM events WHERE ts >= ?`
+          )
+          .bind(...(appFilter ? [appFilter, ts7d] : [ts7d]))
+          .first()
+      : Promise.resolve(null),
     db
       .prepare(
         `SELECT COUNT(*) AS totalSessions, COALESCE(SUM(total_dwell_ms), 0) AS totalDwellMs, COALESCE(AVG(total_dwell_ms), 0) AS avgDwellMs FROM sessions ${sessWhere}`
       )
       .bind(...sessParams)
       .first(),
-    db
-      .prepare(
-        `SELECT COUNT(*) AS totalEvents, SUM(CASE WHEN type = 'click' THEN 1 ELSE 0 END) AS totalClicks, COALESCE(SUM(duration_ms), 0) AS eventDwellMs FROM events ${evWhere}`
-      )
-      .bind(...params)
-      .first(),
-    db
-      .prepare(
-        `SELECT app, COUNT(DISTINCT anon_user_id) AS users, COUNT(DISTINCT session_id) AS sessions, COUNT(*) AS events, COALESCE(SUM(duration_ms), 0) AS timeMs FROM events ${splitWhere} GROUP BY app`
-      )
-      .bind(...splitParams)
-      .all(),
     db
       .prepare(
         `SELECT
@@ -869,67 +1068,10 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
       .first(),
     db
       .prepare(
-        `SELECT
-          book_id AS bookId,
-          SUM(CASE WHEN type = 'click' THEN 1 ELSE 0 END) AS clicks,
-          SUM(CASE WHEN type IN ('scroll_open', 'verse_open') THEN 1 ELSE 0 END) AS opens,
-          COALESCE(SUM(duration_ms), 0) AS timeSpentMs,
-          COUNT(DISTINCT anon_user_id) AS uniqueUsers
-        FROM events
-        ${evWhere ? `${evWhere} AND book_id IS NOT NULL` : 'WHERE book_id IS NOT NULL'}
-        GROUP BY book_id`
+        `SELECT app, anon_user_id, session_id, type, screen, nx, ny, duration_ms, book_id, source_id, journey_step, label, ts
+         FROM events ${scanWhere}`
       )
-      .bind(...params)
-      .all(),
-    db
-      .prepare(
-        `SELECT
-          screen,
-          SUM(CASE WHEN type = 'click' THEN 1 ELSE 0 END) AS clicks,
-          SUM(CASE WHEN type IN ('page_view', 'scroll_open', 'verse_open', 'codex_open', 'journey_step') THEN 1 ELSE 0 END) AS views,
-          COALESCE(SUM(duration_ms), 0) AS timeSpentMs,
-          COUNT(DISTINCT anon_user_id) AS uniqueUsers
-        FROM events
-        ${evWhere}
-        GROUP BY screen`
-      )
-      .bind(...params)
-      .all(),
-    db
-      .prepare(
-        `SELECT screen, nx, ny, label
-         FROM events
-         ${evWhere ? `${evWhere} AND` : 'WHERE'} type = 'click' AND nx IS NOT NULL AND ny IS NOT NULL`
-      )
-      .bind(...params)
-      .all(),
-    db
-      .prepare(
-        `SELECT
-          source_id AS sourceId,
-          SUM(CASE WHEN type = 'click' THEN 1 ELSE 0 END) AS clicks,
-          SUM(CASE WHEN type = 'codex_open' THEN 1 ELSE 0 END) AS opens,
-          COALESCE(SUM(duration_ms), 0) AS timeSpentMs,
-          COUNT(DISTINCT anon_user_id) AS uniqueUsers
-        FROM events
-        ${evWhere ? `${evWhere} AND source_id IS NOT NULL` : 'WHERE source_id IS NOT NULL'}
-        GROUP BY source_id`
-      )
-      .bind(...params)
-      .all(),
-    db
-      .prepare(
-        `SELECT
-          journey_step AS step,
-          SUM(CASE WHEN type = 'click' THEN 1 ELSE 0 END) AS clicks,
-          SUM(CASE WHEN type IN ('journey_step', 'page_view') THEN 1 ELSE 0 END) AS views,
-          COALESCE(SUM(duration_ms), 0) AS timeSpentMs,
-          COUNT(DISTINCT anon_user_id) AS uniqueUsers
-        FROM events
-        ${evWhere ? `${evWhere} AND journey_step IS NOT NULL` : 'WHERE journey_step IS NOT NULL'}
-        GROUP BY journey_step`
-      )
-      .bind(...params)
+      .bind(...scanParams)
       .all(),
     db
       .prepare(
@@ -938,27 +1080,128 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
          ORDER BY ts DESC, id DESC
          LIMIT 20`
       )
-      .bind(...params)
+      .bind(...evParams)
       .all(),
   ]);
 
-  const totalTimeReadMs = Math.max(sessAgg?.totalDwellMs || 0, evAgg?.eventDwellMs || 0);
-  const appSplit = {
-    mobile: { users: 0, sessions: 0, events: 0, timeMs: 0 },
-    web: { users: 0, sessions: 0, events: 0, timeMs: 0 },
+  const splitAcc = {
+    mobile: { users: new Set(), sessions: new Set(), events: 0, timeMs: 0 },
+    web: { users: new Set(), sessions: new Set(), events: 0, timeMs: 0 },
   };
-  for (const r of splitRes?.results || []) {
+  let totalEvents = 0;
+  let totalClicks = 0;
+  let eventDwellMs = 0;
+  const unique24hSet = new Set();
+  const unique7dSet = new Set();
+  const bookStatMap = new Map();
+  const areaMap = new Map();
+  const screenBuckets = new Map();
+  const codexMap = new Map();
+  const journeyMap = new Map();
+
+  for (const r of eventsRes?.results || []) {
+    const dur = Number(r.duration_ms || 0);
     if (r.app === 'mobile' || r.app === 'web') {
-      appSplit[r.app] = {
-        users: r.users || 0,
-        sessions: r.sessions || 0,
-        events: r.events || 0,
-        timeMs: r.timeMs || 0,
-      };
+      const sp = splitAcc[r.app];
+      if (r.anon_user_id) sp.users.add(r.anon_user_id);
+      if (r.session_id) sp.sessions.add(r.session_id);
+      sp.events += 1;
+      sp.timeMs += dur;
+    }
+
+    if (appFilter && r.app !== appFilter) continue;
+
+    totalEvents += 1;
+    eventDwellMs += dur;
+    const isClick = r.type === 'click';
+    if (isClick) totalClicks += 1;
+
+    if (r.anon_user_id) {
+      if (r.ts >= ts24h) unique24hSet.add(r.anon_user_id);
+      if (!need7dQuery && r.ts >= ts7d) unique7dSet.add(r.anon_user_id);
+    }
+
+    if (r.book_id !== null && r.book_id !== undefined) {
+      let b = bookStatMap.get(r.book_id);
+      if (!b) {
+        b = { clicks: 0, opens: 0, timeSpentMs: 0, users: new Set() };
+        bookStatMap.set(r.book_id, b);
+      }
+      if (isClick) b.clicks += 1;
+      else if (r.type === 'scroll_open' || r.type === 'verse_open') b.opens += 1;
+      b.timeSpentMs += dur;
+      if (r.anon_user_id) b.users.add(r.anon_user_id);
+    }
+
+    const screenKey = r.screen || 'landing';
+    let a = areaMap.get(screenKey);
+    if (!a) {
+      a = { clicks: 0, views: 0, timeSpentMs: 0, users: new Set() };
+      areaMap.set(screenKey, a);
+    }
+    if (isClick) a.clicks += 1;
+    else if (AREA_VIEW_TYPES.has(r.type)) a.views += 1;
+    a.timeSpentMs += dur;
+    if (r.anon_user_id) a.users.add(r.anon_user_id);
+
+    if (isClick && r.nx !== null && r.nx !== undefined && r.ny !== null && r.ny !== undefined) {
+      if (!screenBuckets.has(screenKey)) screenBuckets.set(screenKey, new Map());
+      const gx = Math.round(r.nx * 24) / 24;
+      const gy = Math.round(r.ny * 44) / 44;
+      const key = `${gx.toFixed(4)},${gy.toFixed(4)}`;
+      const bMap = screenBuckets.get(screenKey);
+      let bucket = bMap.get(key);
+      if (!bucket) {
+        bucket = { nx: Number(gx.toFixed(4)), ny: Number(gy.toFixed(4)), count: 0, labels: new Map() };
+        bMap.set(key, bucket);
+      }
+      bucket.count += 1;
+      if (r.label) {
+        bucket.labels.set(r.label, (bucket.labels.get(r.label) || 0) + 1);
+      }
+    }
+
+    if (r.source_id !== null && r.source_id !== undefined) {
+      let c = codexMap.get(r.source_id);
+      if (!c) {
+        c = { clicks: 0, opens: 0, timeSpentMs: 0, users: new Set() };
+        codexMap.set(r.source_id, c);
+      }
+      if (isClick) c.clicks += 1;
+      else if (r.type === 'codex_open') c.opens += 1;
+      c.timeSpentMs += dur;
+      if (r.anon_user_id) c.users.add(r.anon_user_id);
+    }
+
+    if (r.journey_step !== null && r.journey_step !== undefined) {
+      let j = journeyMap.get(r.journey_step);
+      if (!j) {
+        j = { clicks: 0, views: 0, timeSpentMs: 0, users: new Set() };
+        journeyMap.set(r.journey_step, j);
+      }
+      if (isClick) j.clicks += 1;
+      else if (r.type === 'journey_step' || r.type === 'page_view') j.views += 1;
+      j.timeSpentMs += dur;
+      if (r.anon_user_id) j.users.add(r.anon_user_id);
     }
   }
 
-  const bookStatMap = new Map((bookRes?.results || []).map((r) => [r.bookId, r]));
+  const totalTimeReadMs = Math.max(sessAgg?.totalDwellMs || 0, eventDwellMs);
+  const appSplit = {
+    mobile: {
+      users: splitAcc.mobile.users.size,
+      sessions: splitAcc.mobile.sessions.size,
+      events: splitAcc.mobile.events,
+      timeMs: splitAcc.mobile.timeMs,
+    },
+    web: {
+      users: splitAcc.web.users.size,
+      sessions: splitAcc.web.sessions.size,
+      events: splitAcc.web.events,
+      timeMs: splitAcc.web.timeMs,
+    },
+  };
+
   const booksHeatmap = BIBLE_BOOKS.map((book) => {
     const s = bookStatMap.get(book.id);
     const clicks = (s?.clicks || 0) + (s?.opens || 0);
@@ -972,11 +1215,10 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
       rawClicks: s?.clicks || 0,
       opens: s?.opens || 0,
       timeSpentMs: s?.timeSpentMs || 0,
-      uniqueUsers: s?.uniqueUsers || 0,
+      uniqueUsers: s ? s.users.size : 0,
     };
   });
 
-  const areaMap = new Map((areaRes?.results || []).map((r) => [r.screen, r]));
   const areasHeatmap = APP_SCREENS.map((s) => {
     const row = areaMap.get(s.id);
     return {
@@ -985,7 +1227,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
       clicks: row?.clicks || 0,
       views: row?.views || 0,
       timeSpentMs: row?.timeSpentMs || 0,
-      uniqueUsers: row?.uniqueUsers || 0,
+      uniqueUsers: row ? row.users.size : 0,
     };
   });
   for (const [screen, row] of areaMap.entries()) {
@@ -996,7 +1238,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
         clicks: row.clicks || 0,
         views: row.views || 0,
         timeSpentMs: row.timeSpentMs || 0,
-        uniqueUsers: row.uniqueUsers || 0,
+        uniqueUsers: row.users.size,
       });
     }
   }
@@ -1005,30 +1247,12 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
   for (const s of APP_SCREENS) {
     spatialHeatmaps[s.id] = { totalClicks: 0, buckets: [] };
   }
-  const screenBuckets = new Map();
-  for (const pt of clickPointRes?.results || []) {
-    const screen = pt.screen || 'landing';
-    if (!screenBuckets.has(screen)) screenBuckets.set(screen, new Map());
-    const gx = Math.round(pt.nx * 24) / 24;
-    const gy = Math.round(pt.ny * 44) / 44;
-    const key = `${gx.toFixed(4)},${gy.toFixed(4)}`;
-    const bMap = screenBuckets.get(screen);
-    let bucket = bMap.get(key);
-    if (!bucket) {
-      bucket = { nx: Number(gx.toFixed(4)), ny: Number(gy.toFixed(4)), count: 0, labels: new Map() };
-      bMap.set(key, bucket);
-    }
-    bucket.count += 1;
-    if (pt.label) {
-      bucket.labels.set(pt.label, (bucket.labels.get(pt.label) || 0) + 1);
-    }
-  }
   for (const [screen, bMap] of screenBuckets.entries()) {
     let maxCount = 1;
-    let totalClicks = 0;
+    let screenClicks = 0;
     for (const b of bMap.values()) {
       if (b.count > maxCount) maxCount = b.count;
-      totalClicks += b.count;
+      screenClicks += b.count;
     }
     const buckets = Array.from(bMap.values())
       .map((b) => {
@@ -1050,10 +1274,9 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
       })
       .sort((a, b) => b.count - a.count)
       .slice(0, 300);
-    spatialHeatmaps[screen] = { totalClicks, buckets };
+    spatialHeatmaps[screen] = { totalClicks: screenClicks, buckets };
   }
 
-  const codexMap = new Map((codexRes?.results || []).map((r) => [r.sourceId, r]));
   const topCodices = SUPPORTING_CODICES.map((c) => {
     const r = codexMap.get(c.id);
     return {
@@ -1062,7 +1285,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
       clicks: r?.clicks || 0,
       opens: r?.opens || 0,
       timeSpentMs: r?.timeSpentMs || 0,
-      uniqueUsers: r?.uniqueUsers || 0,
+      uniqueUsers: r ? r.users.size : 0,
     };
   });
   for (const [sourceId, r] of codexMap.entries()) {
@@ -1073,13 +1296,12 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
         clicks: r.clicks || 0,
         opens: r.opens || 0,
         timeSpentMs: r.timeSpentMs || 0,
-        uniqueUsers: r.uniqueUsers || 0,
+        uniqueUsers: r.users.size,
       });
     }
   }
   topCodices.sort((a, b) => b.opens + b.clicks - (a.opens + a.clicks) || b.timeSpentMs - a.timeSpentMs);
 
-  const journeyMap = new Map((journeyRes?.results || []).map((r) => [r.step, r]));
   const journeyFunnel = GUIDED_JOURNEY_STEPS.map((j) => {
     const r = journeyMap.get(j.step);
     return {
@@ -1089,7 +1311,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
       views: r?.views || 0,
       clicks: r?.clicks || 0,
       timeSpentMs: r?.timeSpentMs || 0,
-      uniqueUsers: r?.uniqueUsers || 0,
+      uniqueUsers: r ? r.users.size : 0,
     };
   });
 
@@ -1098,13 +1320,13 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
     filters: { app, range },
     overview: {
       uniqueUsersAllTime: uniqueAllRow?.c || 0,
-      uniqueUsers24h: unique24hRow?.c || 0,
-      uniqueUsers7d: unique7dRow?.c || 0,
+      uniqueUsers24h: unique24hSet.size,
+      uniqueUsers7d: need7dQuery ? (unique7dExtraRow?.c || 0) : unique7dSet.size,
       totalSessions: sessAgg?.totalSessions || 0,
       avgSessionMs: Math.round(sessAgg?.avgDwellMs || 0),
       totalTimeReadMs,
-      totalEvents: evAgg?.totalEvents || 0,
-      totalClicks: evAgg?.totalClicks || 0,
+      totalEvents,
+      totalClicks,
       appSplit,
       feedback: {
         total: fbCounts?.total || 0,
@@ -2760,6 +2982,9 @@ function hydrateWordValidationRow(row) {
 }
 
 async function getValidationPoolStats(db) {
+  const cached = getIsolateCache(db, 'pool_stats');
+  if (cached) return cached;
+  await ensureSchema(db);
   const row = await db
     .prepare(
       `SELECT
@@ -2776,7 +3001,7 @@ async function getValidationPoolStats(db) {
   const unvalidatedCount = Number(row?.unvalidated_count || 0);
   const pendingCount = Number(row?.pending_count || 0);
   const rejectedCount = Number(row?.rejected_count || 0);
-  return {
+  const stats = {
     validatedCount,
     proposedCount,
     unvalidatedCount,
@@ -2784,6 +3009,8 @@ async function getValidationPoolStats(db) {
     rejectedCount,
     daysReady: Math.floor(validatedCount / 4),
   };
+  setIsolateCache(db, 'pool_stats', stats, POOL_STATS_CACHE_TTL_MS);
+  return stats;
 }
 
 function buildBalancedDailyChunks(rows, cycleSeed) {
@@ -3426,6 +3653,7 @@ export default {
         ]);
 
         const finalItem = raceResult.finished ? raceResult.item : await getFeedbackById(db, id);
+        await invalidateDashboardStatsCache(db, url.origin);
         return jsonResponse(request, env, 201, {
           ok: true,
           triaged: raceResult.finished,
@@ -3471,6 +3699,7 @@ export default {
 
         if (action === 'approve') {
           const result = await executeOwnerApproval(db, env, baseUrl, existing, 'Approved via email');
+          await invalidateDashboardStatsCache(db, url.origin);
           return new Response(
             renderEmailActionResultHtml({
               ok: true,
@@ -3492,6 +3721,7 @@ export default {
           )
           .bind(now, now, id)
           .run();
+        await invalidateDashboardStatsCache(db, url.origin);
 
         return new Response(
           renderEmailActionResultHtml({
@@ -4678,6 +4908,7 @@ export default {
           )
           .run();
 
+        await invalidateValidationCaches(db, url.origin);
         const [poolStats, contributor] = await Promise.all([
           getValidationPoolStats(db),
           getContributorProfile(db, voterUid),
@@ -4974,6 +5205,10 @@ export default {
             .run();
         }
 
+        if (approvedCount > 0) {
+          await invalidateValidationCaches(db, url.origin);
+        }
+
         const [updatedVerseRes, contributor] = await Promise.all([
           db
             .prepare(
@@ -5085,6 +5320,7 @@ export default {
           .bind(voterUid, displayName, lastCampaign, now, now)
           .run();
 
+        await invalidateValidationCaches(db, url.origin);
         const profile = await getContributorProfile(db, voterUid);
         return jsonResponse(request, env, 200, {
           ok: true,
@@ -5094,42 +5330,35 @@ export default {
 
       // GET /api/campaigns
       if (request.method === 'GET' && pathname === '/api/campaigns') {
-        const bookPlaceholders = CAMPAIGN_BOOK_IDS.map(() => '?').join(', ');
-        const [campWordsRes, campVotesRes, globalAggRow, totalVotesRow, totalContribRow, leaderboard, activityRes] =
+        const isolateHit = getIsolateCache(db, 'campaigns_summary');
+        if (isolateHit) {
+          return cachedJsonResponse(request, env, isolateHit, {
+            cacheControl: CAMPAIGNS_CACHE_CONTROL,
+            cacheStatus: 'HIT-ISOLATE',
+          });
+        }
+
+        const edgeHit = await matchEdgeCache(url.origin, '/api/campaigns');
+        if (edgeHit) {
+          setIsolateCache(db, 'campaigns_summary', edgeHit, CAMPAIGNS_CACHE_TTL_MS);
+          return cachedJsonResponse(request, env, edgeHit, {
+            cacheControl: CAMPAIGNS_CACHE_CONTROL,
+            cacheStatus: 'HIT-EDGE',
+          });
+        }
+
+        await ensureSchema(db);
+        const [allWordsRes, allVotesRes, totalContribRow, leaderboard, activityRes] =
           await Promise.all([
             db
               .prepare(
                 `SELECT
                   word_key, manuscript_id, book_id, chapter, verse,
                   status, validated_by, no_votes, yes_votes, moe_tier, campaign_slug
-                 FROM word_validations
-                 WHERE campaign_slug IS NOT NULL OR book_id IN (${bookPlaceholders})`
+                 FROM word_validations`
               )
-              .bind(...CAMPAIGN_BOOK_IDS)
               .all(),
-            db
-              .prepare(
-                `SELECT v.word_key, v.voter_uid, w.book_id, w.chapter, w.verse, w.manuscript_id, w.campaign_slug
-                 FROM word_validation_votes v
-                 INNER JOIN word_validations w ON v.word_key = w.word_key
-                 WHERE w.campaign_slug IS NOT NULL OR w.book_id IN (${bookPlaceholders})`
-              )
-              .bind(...CAMPAIGN_BOOK_IDS)
-              .all(),
-            db
-              .prepare(
-                `SELECT
-                  COUNT(*) AS total_words,
-                  SUM(CASE WHEN status = 'validated' AND validated_by IN ('super_user', 'community_consensus') THEN 1 ELSE 0 END) AS confirmed_words,
-                  SUM(CASE WHEN status = 'proposed' THEN 1 ELSE 0 END) AS proposed_words,
-                  SUM(CASE WHEN status NOT IN ('validated', 'proposed', 'rejected') AND no_votes > 0 THEN 1 ELSE 0 END) AS flagged_words,
-                  SUM(CASE WHEN status IN ('unvalidated', 'pending_consensus') AND no_votes = 0 THEN 1 ELSE 0 END) AS ai_words,
-                  SUM(CASE WHEN NOT (status = 'validated' AND validated_by IN ('super_user', 'community_consensus')) AND status != 'rejected' AND status != 'proposed' AND no_votes = 0 AND moe_tier = 'tier1_consensus' THEN 1 ELSE 0 END) AS neural_aligned_words,
-                  SUM(CASE WHEN NOT (status = 'validated' AND validated_by IN ('super_user', 'community_consensus')) AND status != 'rejected' AND (no_votes > 0 OR moe_tier IN ('tier2_needs_review', 'tier3_approximate', 'dss_cv_ocr')) THEN 1 ELSE 0 END) AS needs_human_words
-                FROM word_validations`
-              )
-              .first(),
-            db.prepare(`SELECT COUNT(*) AS c FROM word_validation_votes`).first(),
+            db.prepare(`SELECT word_key, voter_uid FROM word_validation_votes`).all(),
             db.prepare(`SELECT COUNT(*) AS c FROM contributors`).first(),
             getGlobalLeaderboard(db, 15),
             db
@@ -5149,46 +5378,111 @@ export default {
               .all(),
           ]);
 
-        const allCandidateItems = (campWordsRes?.results || []).map((row) => ({
-          wordKey: row.word_key,
-          manuscriptId: row.manuscript_id,
-          bookId: row.book_id,
-          chapter: Number(row.chapter),
-          verse: Number(row.verse),
-          status: row.status,
-          validatedBy: row.validated_by || null,
-          noVotes: Number(row.no_votes || 0),
-          yesVotes: Number(row.yes_votes || 0),
-          flagged: Boolean(
-            Number(row.no_votes || 0) > 0 &&
-              !(
-                row.status === 'validated' &&
-                (row.validated_by === 'super_user' || row.validated_by === 'community_consensus')
-              )
-          ),
-          moeTier:
+        // Single pass over word_validations computes globalStats, poolStats,
+        // wordMetaByKey (for vote attribution), and per-campaign candidate lists.
+        let totalWordsGlobal = 0;
+        let confirmedWordsGlobal = 0;
+        let proposedWordsGlobal = 0;
+        let flaggedWordsGlobal = 0;
+        let aiWordsGlobal = 0;
+        let neuralAlignedGlobal = 0;
+        let needsHumanGlobal = 0;
+
+        let poolValidated = 0;
+        let poolProposed = 0;
+        let poolUnvalidated = 0;
+        let poolPending = 0;
+        let poolRejected = 0;
+
+        const wordMetaByKey = new Map();
+        const itemsBySlug = new Map(CAMPAIGNS_CATALOG.map((c) => [c.slug, []]));
+
+        for (const row of allWordsRes?.results || []) {
+          totalWordsGlobal += 1;
+          const status = row.status;
+          const validatedBy = row.validated_by || null;
+          const noVotes = Number(row.no_votes || 0);
+          const yesVotes = Number(row.yes_votes || 0);
+          const moeTier =
             row.moe_tier && MOE_TIERS.has(String(row.moe_tier))
               ? String(row.moe_tier)
-              : 'dss_cv_ocr',
-          campaignSlug:
-            row.campaign_slug ||
-            resolveCampaignSlugForRow(
-              row.book_id,
-              Number(row.chapter),
-              Number(row.verse),
-              row.manuscript_id
-            ),
-        }));
+              : 'dss_cv_ocr';
+          const isHumanValidated =
+            status === 'validated' &&
+            (validatedBy === 'super_user' || validatedBy === 'community_consensus');
 
-        const contributorsBySlug = new Map(CAMPAIGNS_CATALOG.map((c) => [c.slug, new Set()]));
-        for (const vr of campVotesRes?.results || []) {
-          const voteRefItem = {
-            bookId: vr.book_id,
-            chapter: Number(vr.chapter),
-            verse: Number(vr.verse),
-            manuscriptId: vr.manuscript_id,
-            campaignSlug: vr.campaign_slug || null,
+          if (isHumanValidated) {
+            confirmedWordsGlobal += 1;
+            poolValidated += 1;
+          } else if (status === 'proposed') {
+            proposedWordsGlobal += 1;
+            poolProposed += 1;
+          } else if (status === 'rejected') {
+            poolRejected += 1;
+          } else {
+            if (status === 'unvalidated') poolUnvalidated += 1;
+            else if (status === 'pending_consensus') poolPending += 1;
+            if (status !== 'validated' && noVotes > 0) flaggedWordsGlobal += 1;
+            else if ((status === 'unvalidated' || status === 'pending_consensus') && noVotes === 0) {
+              aiWordsGlobal += 1;
+            }
+          }
+
+          if (!isHumanValidated && status !== 'rejected') {
+            if (noVotes > 0 || moeTier === 'tier2_needs_review' || moeTier === 'tier3_approximate' || moeTier === 'dss_cv_ocr') {
+              needsHumanGlobal += 1;
+            } else if (status !== 'proposed' && noVotes === 0 && moeTier === 'tier1_consensus') {
+              neuralAlignedGlobal += 1;
+            }
+          }
+
+          const chapter = Number(row.chapter);
+          const verse = Number(row.verse);
+          const item = {
+            wordKey: row.word_key,
+            manuscriptId: row.manuscript_id,
+            bookId: row.book_id,
+            chapter,
+            verse,
+            status,
+            validatedBy,
+            noVotes,
+            yesVotes,
+            flagged: Boolean(noVotes > 0 && !isHumanValidated),
+            moeTier,
+            campaignSlug:
+              row.campaign_slug ||
+              resolveCampaignSlugForRow(row.book_id, chapter, verse, row.manuscript_id),
           };
+          wordMetaByKey.set(row.word_key, item);
+          for (const camp of CAMPAIGNS_CATALOG) {
+            if (rowBelongsToCampaign(item, camp)) {
+              itemsBySlug.get(camp.slug).push(item);
+            }
+          }
+        }
+
+        // Warm poolStats cache from the single scan
+        setIsolateCache(
+          db,
+          'pool_stats',
+          {
+            validatedCount: poolValidated,
+            proposedCount: poolProposed,
+            unvalidatedCount: poolUnvalidated,
+            pendingCount: poolPending,
+            rejectedCount: poolRejected,
+            daysReady: Math.floor(poolValidated / 4),
+          },
+          POOL_STATS_CACHE_TTL_MS
+        );
+
+        let totalVotesGlobal = 0;
+        const contributorsBySlug = new Map(CAMPAIGNS_CATALOG.map((c) => [c.slug, new Set()]));
+        for (const vr of allVotesRes?.results || []) {
+          totalVotesGlobal += 1;
+          const voteRefItem = wordMetaByKey.get(vr.word_key);
+          if (!voteRefItem) continue;
           for (const camp of CAMPAIGNS_CATALOG) {
             if (rowBelongsToCampaign(voteRefItem, camp)) {
               contributorsBySlug.get(camp.slug).add(vr.voter_uid);
@@ -5197,7 +5491,7 @@ export default {
         }
 
         const campaigns = CAMPAIGNS_CATALOG.map((camp) => {
-          const items = allCandidateItems.filter((it) => rowBelongsToCampaign(it, camp));
+          const items = itemsBySlug.get(camp.slug) || [];
           const stats = computeCampaignStats(items, contributorsBySlug.get(camp.slug) || new Set());
           return {
             slug: camp.slug,
@@ -5213,9 +5507,6 @@ export default {
           };
         });
 
-        const totalWordsGlobal = Number(globalAggRow?.total_words || 0);
-        const confirmedWordsGlobal = Number(globalAggRow?.confirmed_words || 0);
-        const neuralAlignedGlobal = Number(globalAggRow?.neural_aligned_words || 0);
         const pctHumanConfirmedGlobal =
           totalWordsGlobal > 0
             ? Math.round((confirmedWordsGlobal / totalWordsGlobal) * 1000) / 10
@@ -5223,11 +5514,11 @@ export default {
         const globalStats = {
           totalWords: totalWordsGlobal,
           confirmedWords: confirmedWordsGlobal,
-          proposedWords: Number(globalAggRow?.proposed_words || 0),
-          flaggedWords: Number(globalAggRow?.flagged_words || 0),
-          aiWords: Number(globalAggRow?.ai_words || 0),
+          proposedWords: proposedWordsGlobal,
+          flaggedWords: flaggedWordsGlobal,
+          aiWords: aiWordsGlobal,
           neuralAlignedWords: neuralAlignedGlobal,
-          needsHumanWords: Number(globalAggRow?.needs_human_words || 0),
+          needsHumanWords: needsHumanGlobal,
           pctComplete: pctHumanConfirmedGlobal,
           pctHumanConfirmed: pctHumanConfirmedGlobal,
           pctAlignedOrConfirmed:
@@ -5235,17 +5526,28 @@ export default {
               ? Math.round(((confirmedWordsGlobal + neuralAlignedGlobal) / totalWordsGlobal) * 1000) / 10
               : 0,
           contributorCount: Number(totalContribRow?.c || 0),
-          totalVotes: Number(totalVotesRow?.c || 0),
+          totalVotes: totalVotesGlobal,
         };
 
         const activity = (activityRes?.results || []).map(hydrateActivityRow);
-
-        return jsonResponse(request, env, 200, {
+        const payload = {
           ok: true,
           campaigns,
           globalStats,
           leaderboard,
           activity,
+        };
+        const bodyText = JSON.stringify(payload);
+        setIsolateCache(db, 'campaigns_summary', bodyText, CAMPAIGNS_CACHE_TTL_MS);
+        await putEdgeCache(
+          url.origin,
+          '/api/campaigns',
+          bodyText,
+          Math.floor(CAMPAIGNS_CACHE_TTL_MS / 1000)
+        );
+        return cachedJsonResponse(request, env, bodyText, {
+          cacheControl: CAMPAIGNS_CACHE_CONTROL,
+          cacheStatus: 'MISS',
         });
       }
 
@@ -5775,6 +6077,7 @@ export default {
           }
         }
 
+        await invalidateValidationCaches(db, url.origin);
         const poolStats = await getValidationPoolStats(db);
         return jsonResponse(request, env, 200, {
           ok: true,
@@ -5854,10 +6157,44 @@ export default {
 
       // GET /api/dashboard/stats
       if (request.method === 'GET' && pathname === '/api/dashboard/stats') {
-        const app = url.searchParams.get('app') || 'all';
-        const range = url.searchParams.get('range') || 'all';
+        const rawApp = String(url.searchParams.get('app') || 'all').trim().toLowerCase();
+        const app = rawApp === 'mobile' || rawApp === 'web' ? rawApp : 'all';
+        const rawRange = String(url.searchParams.get('range') || 'all').trim().toLowerCase();
+        const range =
+          rawRange === '24h' || rawRange === '7d' || rawRange === '30d' ? rawRange : 'all';
+        const isolateKey = `dashboard_stats:${app}:${range}`;
+        const edgePath = `/api/dashboard/stats?app=${app}&range=${range}`;
+
+        const isolateHit = getIsolateCache(db, isolateKey);
+        if (isolateHit) {
+          return cachedJsonResponse(request, env, isolateHit, {
+            cacheControl: 'no-store',
+            cacheStatus: 'HIT-ISOLATE',
+          });
+        }
+
+        const edgeHit = await matchEdgeCache(url.origin, edgePath);
+        if (edgeHit) {
+          setIsolateCache(db, isolateKey, edgeHit, DASHBOARD_STATS_CACHE_TTL_MS);
+          return cachedJsonResponse(request, env, edgeHit, {
+            cacheControl: 'no-store',
+            cacheStatus: 'HIT-EDGE',
+          });
+        }
+
         const stats = await getDashboardStats(db, { app, range });
-        return jsonResponse(request, env, 200, stats);
+        const bodyText = JSON.stringify(stats);
+        setIsolateCache(db, isolateKey, bodyText, DASHBOARD_STATS_CACHE_TTL_MS);
+        await putEdgeCache(
+          url.origin,
+          edgePath,
+          bodyText,
+          Math.floor(DASHBOARD_STATS_CACHE_TTL_MS / 1000)
+        );
+        return cachedJsonResponse(request, env, bodyText, {
+          cacheControl: 'no-store',
+          cacheStatus: 'MISS',
+        });
       }
 
       // GET /api/dashboard/trends?days=90|all — daily users + reading hours per app
@@ -5888,6 +6225,7 @@ export default {
 
         if (action === 'approve') {
           const result = await executeOwnerApproval(db, env, baseUrl, existing, ownerNote);
+          await invalidateDashboardStatsCache(db, url.origin);
           return jsonResponse(request, env, 200, { ok: true, ...result });
         }
         if (action === 'dismiss') {
@@ -5898,6 +6236,7 @@ export default {
             )
             .bind(ownerNote, now, now, id)
             .run();
+          await invalidateDashboardStatsCache(db, url.origin);
           const updated = await getFeedbackById(db, id);
           return jsonResponse(request, env, 200, { ok: true, item: updated });
         }
@@ -5927,6 +6266,7 @@ export default {
           )
           .bind(resolutionNote || null, now, now, id)
           .run();
+        await invalidateDashboardStatsCache(db, url.origin);
 
         const updated = await getFeedbackById(db, id);
 
@@ -6033,12 +6373,19 @@ export default {
     }
   },
 
-  // Cron Trigger (see wrangler.toml [triggers]) — snapshot daily usage history.
+  // Cron Trigger (see wrangler.toml [triggers]) — snapshot daily usage history
+  // and prune raw events older than 30 days in bounded batches.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(
-      rollupDailyUsage(env.DB, env).catch((err) => {
-        console.error('[cf-worker] daily usage rollup failed:', err);
-      })
-    );
+    const task = (async () => {
+      await ensureSchema(env.DB);
+      await rollupDailyUsage(env.DB, env);
+      await pruneExpiredEvents(env.DB, env);
+    })().catch((err) => {
+      console.error('[cf-worker] scheduled maintenance failed:', err);
+    });
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(task);
+    }
+    return task;
   },
 };
