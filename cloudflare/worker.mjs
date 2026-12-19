@@ -820,25 +820,44 @@ async function ingestTelemetryBatch(db, payload, userAgent = '') {
   return normalized.length;
 }
 
+const HEALTH_STATS_CACHE_TTL_MS = 120_000;
+const USAGE_TRENDS_CACHE_TTL_MS = 120_000;
+const USAGE_TRENDS_ROLLUP_STALE_MS = 15 * 60_000;
+
 async function getHealthStats(db) {
-  const [u, s, e, fp, fa, bf] = await Promise.all([
+  const cached = getIsolateCache(db, 'health_stats');
+  if (cached) return cached;
+
+  await ensureDailyUsageTable(db);
+  const [u, s, du, fp, fa, bf] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS c FROM users`).first(),
     db.prepare(`SELECT COUNT(*) AS c FROM sessions`).first(),
-    db.prepare(`SELECT COUNT(*) AS c FROM events`).first(),
+    db
+      .prepare(`SELECT COALESCE(SUM(events), 0) AS total, COUNT(*) AS rows FROM daily_usage WHERE app = 'all'`)
+      .first(),
     db
       .prepare(`SELECT COUNT(*) AS c FROM feedback WHERE status IN ('queued_for_owner', 'triaging')`)
       .first(),
     db.prepare(`SELECT COUNT(*) AS c FROM feedback WHERE status = 'auto_acted'`).first(),
     db.prepare(`SELECT COUNT(*) AS c FROM box_flags WHERE status = 'pending'`).first(),
   ]);
-  return {
+
+  let eventCount = Number(du?.total || 0);
+  if (!du || Number(du.rows || 0) === 0) {
+    const e = await db.prepare(`SELECT COUNT(*) AS c FROM events`).first();
+    eventCount = Number(e?.c || 0);
+  }
+
+  const stats = {
     users: u?.c || 0,
     sessions: s?.c || 0,
-    events: e?.c || 0,
+    events: eventCount,
     feedbackPending: fp?.c || 0,
     feedbackAutoActed: fa?.c || 0,
     boxFlagsPending: bf?.c || 0,
   };
+  setIsolateCache(db, 'health_stats', stats, HEALTH_STATS_CACHE_TTL_MS);
+  return stats;
 }
 
 // ---------------------------------------------------------------------------
@@ -956,21 +975,34 @@ async function pruneExpiredEvents(
 
 async function getUsageTrends(db, env, { days = 90 } = {}) {
   const now = Date.now();
+  const window = parseTrendDays(days);
+  const cacheKey = `usage_trends:${window}`;
+  const cached = getIsolateCache(db, cacheKey, now);
+  if (cached) return cached;
+
+  await ensureDailyUsageTable(db);
   const lastRollup = lastDailyRollupByDb.get(db) || 0;
-  // Keep "today" live between cron runs without hammering D1 on every 15s refresh.
-  if (now - lastRollup > 60_000) {
-    await rollupDailyUsage(db, env, { now });
-  } else {
-    await ensureDailyUsageTable(db);
+  // Coordinate across isolates using D1's persisted updated_at so cold isolates
+  // don't re-run ROLLUP_SQL on every dashboard refresh; the hourly cron owns
+  // steady-state updates and on-demand only fires if daily_usage is empty or >15m stale.
+  if (now - lastRollup > USAGE_TRENDS_ROLLUP_STALE_MS) {
+    const meta = await db.prepare(`SELECT MAX(updated_at) AS last_updated FROM daily_usage`).first();
+    const dbLastUpdated = Number(meta?.last_updated || 0);
+    if (!dbLastUpdated || now - dbLastUpdated > USAGE_TRENDS_ROLLUP_STALE_MS) {
+      await rollupDailyUsage(db, env, { now });
+    } else {
+      lastDailyRollupByDb.set(db, dbLastUpdated);
+    }
   }
   const tzOffsetMinutes = parseTzOffsetMinutes(env?.USAGE_TZ_OFFSET_MINUTES);
-  const window = parseTrendDays(days);
   const startDay =
     window === 'all'
       ? '0000-00-00'
       : dayKey(dayStartTs(dayKey(now, tzOffsetMinutes), tzOffsetMinutes) - (window - 1) * DAY_MS, tzOffsetMinutes);
   const res = await db.prepare(SELECT_DAILY_USAGE_SQL).bind(startDay).all();
-  return buildTrendSeries(res?.results || [], { days: window, tzOffsetMinutes, now });
+  const series = buildTrendSeries(res?.results || [], { days: window, tzOffsetMinutes, now });
+  setIsolateCache(db, cacheKey, series, USAGE_TRENDS_CACHE_TTL_MS, now);
+  return series;
 }
 
 const AREA_VIEW_TYPES = new Set([
