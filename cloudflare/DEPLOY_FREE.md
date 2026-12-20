@@ -153,3 +153,7 @@ For open-redirect protection, `/api/auth/start/:provider` and `/api/auth/magic-l
 - `http://localhost` / `http://127.0.0.1` (local dev)
 - `sourcesbible://auth/callback` (Capacitor iOS/Android app)
 
+### 5. Automated CI Deployment
+Pushing changes under `cloudflare/**` to `main` automatically runs `.github/workflows/deploy-worker.yml`, which executes the full Worker test suite and deploys `sources-bible-ops` via `cloudflare/wrangler-action@v3` when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are configured in repository Actions secrets.
+
+
