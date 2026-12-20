@@ -3341,9 +3341,290 @@ async function runTests() {
         assert.ok(contribCols.includes('show_on_leaderboard'));
         const fbCols = legacySqlite.prepare(`PRAGMA table_info(feedback)`).all().map((r) => r.name);
         assert.ok(fbCols.includes('user_id'));
+        const likeTables = legacySqlite
+          .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'improvement_likes'`)
+          .all();
+        assert.equal(likeTables.length, 1, 'ensureAuthEngagementTables must lazily create improvement_likes');
       } finally {
         legacySqlite.close();
       }
+
+      // 15k. Shipped Improvements & Community Activity Feed + Like Toggle + Strict Attribution Privacy
+      // Seed 2 proposed mappings: 1 by opted-out private contributor, 1 by opted-in Guest Naomi
+      await call8('/api/validations/seed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: {
+          items: [
+            {
+              wordKey: '1qisa-a:isaiah:9:6:1',
+              manuscriptId: '1qisa-a',
+              manuscriptName: 'Great Isaiah Scroll',
+              language: 'Hebrew',
+              imagePath: '/images/dss/1qisa-a/col_08.jpg',
+              bookId: 'isaiah',
+              chapter: 9,
+              verse: 6,
+              wordIdx: 1,
+              origWord: 'יֶלֶד',
+              gloss: 'a child',
+              aiBoxPct: { x: 22, y: 31, w: 5, h: 2.5 },
+              status: 'unvalidated',
+            },
+            {
+              wordKey: '1qisa-a:isaiah:40:3:0',
+              manuscriptId: '1qisa-a',
+              manuscriptName: 'Great Isaiah Scroll',
+              language: 'Hebrew',
+              imagePath: '/images/dss/1qisa-a/col_33.jpg',
+              bookId: 'isaiah',
+              chapter: 40,
+              verse: 3,
+              wordIdx: 0,
+              origWord: 'קוֹל',
+              gloss: 'A voice',
+              aiBoxPct: { x: 40, y: 20, w: 5, h: 2.5 },
+              status: 'unvalidated',
+            },
+          ],
+        },
+      });
+
+      await call8('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          wordKey: '1qisa-a:isaiah:9:6:1',
+          verdict: 'fix',
+          proposedBoxPct: { x: 22.5, y: 31.2, w: 5.4, h: 2.6 },
+          voterUid: 'anon_private_prop',
+          contributorName: 'Private Secret Name',
+          source: 'campaign_hub',
+        },
+      });
+
+      await call8('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          wordKey: '1qisa-a:isaiah:40:3:0',
+          verdict: 'fix',
+          proposedBoxPct: { x: 40.4, y: 20.3, w: 5.2, h: 2.6 },
+          voterUid: 'guest_optin_1',
+          contributorName: 'Guest Naomi',
+          source: 'campaign_hub',
+        },
+      });
+
+      // Submit & resolve feedback from opted-in Scholar Miriam (authUser show_on_leaderboard = 1)
+      const miriamFbWait = waitUntilPromises.length;
+      const miriamFbRes = await call8('/api/feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${googleToken}`,
+        },
+        body: {
+          app: 'web',
+          anonUserId: 'anon_guest_merge',
+          sessionId: 's_miriam_1',
+          category: 'UX',
+          text: 'Add smooth keyboard jump between Isaiah 9:6 witnesses',
+          context: { stage: 'scroll', bookId: 'isaiah', chapter: 9, verse: 6 },
+        },
+      });
+      assert.equal(miriamFbRes.status, 201);
+      const miriamFbJson = await miriamFbRes.json();
+      await Promise.allSettled(waitUntilPromises.slice(miriamFbWait));
+
+      const resolveMiriamFb = await call8(`/api/feedback/${miriamFbJson.item.id}/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.ADMIN_SECRET}`,
+        },
+        body: { resolutionNote: 'Shipped keyboard witness switcher in v1.9.' },
+      });
+      assert.equal(resolveMiriamFb.status, 200);
+
+      // Verify GET /api/improvements/feed volume stats, items, filters, and STRICT attribution privacy
+      const feedAllRes = await call8('/api/improvements/feed?anonUid=anon_liker_1&filter=all&limit=40');
+      assert.equal(feedAllRes.status, 200);
+      const feedAll = await feedAllRes.json();
+      assert.equal(feedAll.ok, true);
+      assert.equal(feedAll.filter, 'all');
+      assert.equal(feedAll.stats.mappingsVerified, 2, '1 validated word_validations + 1 distinct accepted bbox_fixes');
+      assert.equal(feedAll.stats.mappingsProposed, 2, '2 proposed word_validations awaiting 2nd witness');
+      assert.equal(feedAll.stats.feedbackShipped, 6, '2 resolved feedback items + 4 curated app releases');
+      assert.equal(feedAll.stats.totalLikes, 0);
+      assert.ok(
+        feedAll.nextReviewDeepLink && feedAll.nextReviewDeepLink.includes('review=1'),
+        'nextReviewDeepLink should point to newest proposed mapping review'
+      );
+
+      // Verify 4 curated app_release items are present with SOURCES Team public attribution
+      const releaseItems = feedAll.items.filter((it) => it.kind === 'app_release');
+      assert.equal(releaseItems.length, 4);
+      assert.ok(
+        releaseItems.every((it) => it.authorName === 'SOURCES Team' && it.authorIsPublic === true)
+      );
+
+      // Strict Privacy Checks:
+      // 1) Opted-out contributor (anon_private_prop) MUST NOT leak 'Private Secret Name'
+      const privPropItem = feedAll.items.find((it) => it.id === 'val:1qisa-a:isaiah:9:6:1');
+      assert.ok(privPropItem, 'Private proposed mapping must appear in feed');
+      assert.equal(privPropItem.kind, 'mapping_proposed');
+      assert.equal(privPropItem.needsSecondWitness, true);
+      assert.equal(privPropItem.authorName, null, 'Opted-out proposer name must NEVER leak');
+      assert.equal(privPropItem.authorIsPublic, false);
+      assert.ok(privPropItem.reviewDeepLink.includes('book=isaiah&chapter=9&verse=6&review=1'));
+
+      // 2) Opted-in guest contributor (guest_optin_1) DOES show 'Guest Naomi'
+      const pubPropItem = feedAll.items.find((it) => it.id === 'val:1qisa-a:isaiah:40:3:0');
+      assert.ok(pubPropItem);
+      assert.equal(pubPropItem.authorName, 'Guest Naomi');
+      assert.equal(pubPropItem.authorIsPublic, true);
+
+      // 3) Opted-out authenticated contributor (David Scribe, show_on_leaderboard=0) MUST NOT leak name on feedback
+      const davidFbFeedItem = feedAll.items.find((it) => it.id === `fb:${davidFbJson.item.id}`);
+      assert.ok(davidFbFeedItem);
+      assert.equal(davidFbFeedItem.kind, 'feedback_shipped');
+      assert.equal(davidFbFeedItem.authorName, null, 'Opted-out auth user name must NEVER leak');
+      assert.equal(davidFbFeedItem.authorIsPublic, false);
+
+      // 4) Opted-in authenticated contributor (Scholar Miriam, show_on_leaderboard=1) DOES show 'Scholar Miriam'
+      const miriamFbFeedItem = feedAll.items.find((it) => it.id === `fb:${miriamFbJson.item.id}`);
+      assert.ok(miriamFbFeedItem);
+      assert.equal(miriamFbFeedItem.kind, 'feedback_shipped');
+      assert.equal(miriamFbFeedItem.authorName, 'Scholar Miriam');
+      assert.equal(miriamFbFeedItem.authorIsPublic, true);
+      assert.ok(miriamFbFeedItem.summary.includes('Shipped keyboard witness switcher'));
+
+      // Filter checks: needs_review, mappings, product
+      const feedNeedsReview = await (
+        await call8('/api/improvements/feed?filter=needs_review')
+      ).json();
+      assert.equal(feedNeedsReview.items.length, 2);
+      assert.ok(feedNeedsReview.items.every((it) => it.needsSecondWitness === true));
+
+      const feedMappings = await (
+        await call8('/api/improvements/feed?filter=mappings')
+      ).json();
+      assert.equal(feedMappings.items.length, 4);
+      assert.ok(
+        feedMappings.items.every(
+          (it) => it.kind === 'mapping_proposed' || it.kind === 'mapping_shipped'
+        )
+      );
+
+      const feedProduct = await (
+        await call8('/api/improvements/feed?filter=product')
+      ).json();
+      assert.equal(feedProduct.items.length, 6);
+      assert.ok(
+        feedProduct.items.every(
+          (it) => it.kind === 'feedback_shipped' || it.kind === 'app_release'
+        )
+      );
+
+      // POST /api/improvements/like validation & toggle ON/OFF
+      const badLikeEmpty = await call8('/api/improvements/like', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { itemId: '', anonUid: 'anon_liker_1' },
+      });
+      assert.equal(badLikeEmpty.status, 400);
+
+      const badLikeTooLong = await call8('/api/improvements/like', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { itemId: 'x'.repeat(121), anonUid: 'anon_liker_1' },
+      });
+      assert.equal(badLikeTooLong.status, 400);
+
+      const badLikeNoActor = await call8('/api/improvements/like', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { itemId: 'rel:codex-continuous-reader' },
+      });
+      assert.equal(badLikeNoActor.status, 400);
+
+      // Toggle ON on app_release -> likeCount = 1, liked = true, suggestedReviewDeepLink points to proposed item
+      const likeReleaseOn = await (
+        await call8('/api/improvements/like', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { itemId: 'rel:codex-continuous-reader', anonUid: 'anon_liker_1' },
+        })
+      ).json();
+      assert.equal(likeReleaseOn.ok, true);
+      assert.equal(likeReleaseOn.itemId, 'rel:codex-continuous-reader');
+      assert.equal(likeReleaseOn.liked, true);
+      assert.equal(likeReleaseOn.likeCount, 1);
+      assert.equal(likeReleaseOn.isItemNeedingReview, false);
+      assert.ok(likeReleaseOn.suggestedReviewDeepLink.includes('review=1'));
+
+      // Toggle ON on proposed mapping -> isItemNeedingReview = true, suggestedReviewDeepLink points to that verse
+      const likeProposedOn = await (
+        await call8('/api/improvements/like', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { itemId: 'val:1qisa-a:isaiah:9:6:1', anonUid: 'anon_liker_1' },
+        })
+      ).json();
+      assert.equal(likeProposedOn.ok, true);
+      assert.equal(likeProposedOn.liked, true);
+      assert.equal(likeProposedOn.likeCount, 1);
+      assert.equal(likeProposedOn.isItemNeedingReview, true);
+      assert.ok(
+        likeProposedOn.suggestedReviewDeepLink.includes('book=isaiah&chapter=9&verse=6&review=1')
+      );
+
+      // Verify feed reflects totalLikes = 2 and likedByMe for anon_liker_1 (and false for another caller)
+      const feedAfterLikes = await (
+        await call8('/api/improvements/feed?anonUid=anon_liker_1')
+      ).json();
+      assert.equal(feedAfterLikes.stats.totalLikes, 2);
+      assert.equal(
+        feedAfterLikes.items.find((it) => it.id === 'rel:codex-continuous-reader')?.likedByMe,
+        true
+      );
+      assert.equal(
+        feedAfterLikes.items.find((it) => it.id === 'rel:codex-continuous-reader')?.likeCount,
+        1
+      );
+      const feedOtherCaller = await (
+        await call8('/api/improvements/feed?anonUid=anon_other_viewer')
+      ).json();
+      assert.equal(
+        feedOtherCaller.items.find((it) => it.id === 'rel:codex-continuous-reader')?.likedByMe,
+        false
+      );
+      assert.equal(
+        feedOtherCaller.items.find((it) => it.id === 'rel:codex-continuous-reader')?.likeCount,
+        1
+      );
+
+      // Toggle OFF on rel:codex-continuous-reader -> likeCount = 0, liked = false
+      const likeReleaseOff = await (
+        await call8('/api/improvements/like', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { itemId: 'rel:codex-continuous-reader', anonUid: 'anon_liker_1' },
+        })
+      ).json();
+      assert.equal(likeReleaseOff.ok, true);
+      assert.equal(likeReleaseOff.liked, false);
+      assert.equal(likeReleaseOff.likeCount, 0);
+
+      const feedAfterUnlike = await (
+        await call8('/api/improvements/feed?anonUid=anon_liker_1')
+      ).json();
+      assert.equal(feedAfterUnlike.stats.totalLikes, 1);
+      assert.equal(
+        feedAfterUnlike.items.find((it) => it.id === 'rel:codex-continuous-reader')?.likedByMe,
+        false
+      );
     } finally {
       db8.sqlite.close();
     }

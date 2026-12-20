@@ -3530,6 +3530,15 @@ async function ensureAuthEngagementTables(envOrDb) {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_notifications_uid_read ON notifications(recipient_uid, is_read, created_at)`,
+    `CREATE TABLE IF NOT EXISTS improvement_likes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_id TEXT NOT NULL,
+      actor_uid TEXT NOT NULL,
+      user_id TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(item_id, actor_uid)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_improvement_likes_item ON improvement_likes(item_id)`,
   ];
 
   for (const sql of ddlStatements) {
@@ -4046,6 +4055,11 @@ async function mergeAnonUidToUser(db, anonUid, userId) {
         `UPDATE bbox_fixes SET user_id = ? WHERE reporter_uid = ? AND (user_id IS NULL OR user_id = '')`
       )
       .bind(userId, cleanAnon),
+    db
+      .prepare(
+        `UPDATE improvement_likes SET user_id = ? WHERE actor_uid = ? AND (user_id IS NULL OR user_id = '')`
+      )
+      .bind(userId, cleanAnon),
   ]);
 
   const events = await getEngagementEventsForActor(db, { userId });
@@ -4525,6 +4539,725 @@ function renderMagicVerifyErrorHtml(title, message) {
   </div>
 </body>
 </html>`;
+}
+
+const CURATED_APP_RELEASES = [
+  {
+    id: 'rel:pinch-zoom-8handle-resize',
+    kind: 'app_release',
+    title: 'Pinch-Zoom & 8-Handle Word Box Resizer',
+    summary:
+      'Fine-tune ancient word alignments with smooth pinch-to-zoom and precision 8-handle bounding box editing across campaigns.',
+    bookId: null,
+    bookName: null,
+    chapter: null,
+    verse: null,
+    verseRef: null,
+    manuscriptId: '1qisa-a',
+    manuscriptName: 'Great Isaiah Scroll',
+    wordText: null,
+    campaignSlug: 'advent-nativity',
+    needsSecondWitness: false,
+    deepLink: '?campaign=advent-nativity',
+    reviewDeepLink: null,
+    authorName: 'SOURCES Team',
+    authorIsPublic: true,
+    createdAt: '2026-12-20T12:00:00.000Z',
+  },
+  {
+    id: 'rel:optional-oauth-cocreator',
+    kind: 'app_release',
+    title: 'Optional Sign-In & Co-Creator Journey',
+    summary:
+      'Track scholarly milestones from Explorer to Co-Creator, opt into the public leaderboard, and receive notifications when your fixes ship.',
+    bookId: null,
+    bookName: null,
+    chapter: null,
+    verse: null,
+    verseRef: null,
+    manuscriptId: null,
+    manuscriptName: 'Community & Profile',
+    wordText: null,
+    campaignSlug: 'advent-nativity',
+    needsSecondWitness: false,
+    deepLink: '?campaign=advent-nativity',
+    reviewDeepLink: null,
+    authorName: 'SOURCES Team',
+    authorIsPublic: true,
+    createdAt: '2026-12-19T16:00:00.000Z',
+  },
+  {
+    id: 'rel:codex-continuous-reader',
+    kind: 'app_release',
+    title: 'Continuous Ancient Codex Reader',
+    summary:
+      'Scroll seamlessly through multi-page uncial manuscripts like Codex Vaticanus, Sinaiticus, and Leningrad Codex with synced word highlights.',
+    bookId: null,
+    bookName: null,
+    chapter: null,
+    verse: null,
+    verseRef: null,
+    manuscriptId: 'codex-vaticanus',
+    manuscriptName: 'Codex Vaticanus',
+    wordText: null,
+    campaignSlug: null,
+    needsSecondWitness: false,
+    deepLink: '?codex=codex-vaticanus',
+    reviewDeepLink: null,
+    authorName: 'SOURCES Team',
+    authorIsPublic: true,
+    createdAt: '2026-12-18T14:00:00.000Z',
+  },
+  {
+    id: 'rel:native-offline-packs',
+    kind: 'app_release',
+    title: 'Offline Manuscript Imagery Packs',
+    summary:
+      'Download full-resolution Dead Sea Scrolls and codex packs for uninterrupted offline reading and manuscript study anywhere.',
+    bookId: null,
+    bookName: null,
+    chapter: null,
+    verse: null,
+    verseRef: null,
+    manuscriptId: '1qisa-a',
+    manuscriptName: 'Offline Archive',
+    wordText: null,
+    campaignSlug: null,
+    needsSecondWitness: false,
+    deepLink: '?tab=offline',
+    reviewDeepLink: null,
+    authorName: 'SOURCES Team',
+    authorIsPublic: true,
+    createdAt: '2026-12-16T10:00:00.000Z',
+  },
+];
+
+function toFeedTimestamp(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    const ms = raw < 10_000_000_000 ? raw * 1000 : raw;
+    return { ms, iso: new Date(ms).toISOString() };
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) {
+      const ms = num < 10_000_000_000 ? num * 1000 : num;
+      return { ms, iso: new Date(ms).toISOString() };
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) {
+      return { ms: parsed, iso: new Date(parsed).toISOString() };
+    }
+  }
+  const now = Date.now();
+  return { ms: now, iso: new Date(now).toISOString() };
+}
+
+function buildProposedReviewDeepLink(row) {
+  const bookSlug = normalizeBookId(row.book_id) || String(row.book_id || '').trim();
+  const chapter = Math.max(1, Number(row.chapter || 1));
+  const verse = Math.max(1, Number(row.verse || 1));
+  const campaignSlug =
+    row.campaign_slug ||
+    resolveCampaignSlugForRow(bookSlug, chapter, verse, row.manuscript_id) ||
+    'advent-nativity';
+  return `?campaign=${encodeURIComponent(campaignSlug)}&book=${encodeURIComponent(bookSlug)}&chapter=${chapter}&verse=${verse}&review=1`;
+}
+
+function resolveFeedPublicAuthor(userId, uid, authUsersById, contribsByUid) {
+  const contrib = uid ? contribsByUid.get(uid) || null : null;
+  const resolvedUserId = userId || contrib?.user_id || null;
+  const authUser = resolvedUserId ? authUsersById.get(resolvedUserId) || null : null;
+
+  if (authUser) {
+    if (Number(authUser.show_on_leaderboard) === 1) {
+      const name =
+        sanitizeDisplayName(String(authUser.display_name || '')) ||
+        sanitizeDisplayName(String(contrib?.display_name || ''));
+      if (name) return { authorName: name, authorIsPublic: true };
+    }
+    return { authorName: null, authorIsPublic: false };
+  }
+
+  if (contrib && Number(contrib.show_on_leaderboard) === 1) {
+    const name = sanitizeDisplayName(String(contrib.display_name || ''));
+    if (name) return { authorName: name, authorIsPublic: true };
+  }
+
+  return { authorName: null, authorIsPublic: false };
+}
+
+async function getImprovementsFeed(
+  db,
+  { authUser = null, anonUid = null, filter = 'all', limit = 40 } = {}
+) {
+  await ensureAuthEngagementTables(db);
+  await ensureBboxFixesTable(db);
+
+  const safeLimit = Math.max(1, Math.min(100, Number.parseInt(String(limit || '40'), 10) || 40));
+  const rawFilter = String(filter || 'all').trim().toLowerCase();
+  const activeFilter = ['all', 'needs_review', 'mappings', 'product'].includes(rawFilter)
+    ? rawFilter
+    : 'all';
+  const cleanAnonUid = anonUid ? String(anonUid).trim().slice(0, 128) : null;
+  const callerUserId = authUser?.id || null;
+
+  const [
+    valCountsRow,
+    bboxDistinctCountRow,
+    fbCountRow,
+    totalLikesRow,
+    proposedRes,
+    shippedValRes,
+    shippedBboxRes,
+    shippedFbRes,
+  ] = await Promise.all([
+    db
+      .prepare(
+        `SELECT
+          SUM(CASE WHEN ((status = 'validated' AND validated_by IN ('super_user', 'community_consensus')) OR status = 'verified') THEN 1 ELSE 0 END) AS verified_count,
+          SUM(CASE WHEN status = 'proposed' THEN 1 ELSE 0 END) AS proposed_count
+        FROM word_validations`
+      )
+      .first()
+      .catch(() => null),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c
+         FROM bbox_fixes b
+         WHERE (b.status IN ('accepted', 'verified') OR b.gemini_verified = 1)
+           AND NOT EXISTS (
+             SELECT 1 FROM word_validations w
+             WHERE w.word_key = (b.manuscript_id || ':' || b.book_id || ':' || b.chapter || ':' || b.verse || ':' || b.word_idx)
+               AND ((w.status = 'validated' AND w.validated_by IN ('super_user', 'community_consensus')) OR w.status = 'verified')
+           )`
+      )
+      .first()
+      .catch(() =>
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM bbox_fixes WHERE status IN ('accepted', 'verified') OR gemini_verified = 1`
+          )
+          .first()
+          .catch(() => null)
+      ),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM feedback WHERE status IN ('resolved', 'fixed', 'shipped', 'approved', 'acted_on')`
+      )
+      .first()
+      .catch(() => null),
+    db.prepare(`SELECT COUNT(*) AS c FROM improvement_likes`).first().catch(() => null),
+    db
+      .prepare(
+        `SELECT * FROM word_validations
+         WHERE status = 'proposed'
+         ORDER BY COALESCE(latest_proposal_at, updated_at, created_at) DESC
+         LIMIT 25`
+      )
+      .all()
+      .catch(() => ({ results: [] })),
+    db
+      .prepare(
+        `SELECT * FROM word_validations
+         WHERE (status = 'validated' AND validated_by IN ('super_user', 'community_consensus')) OR status = 'verified'
+         ORDER BY COALESCE(validated_at, updated_at, created_at) DESC
+         LIMIT 25`
+      )
+      .all()
+      .catch(() => ({ results: [] })),
+    db
+      .prepare(
+        `SELECT * FROM bbox_fixes
+         WHERE status IN ('accepted', 'verified') OR gemini_verified = 1
+         ORDER BY COALESCE(updated_at, created_at) DESC
+         LIMIT 15`
+      )
+      .all()
+      .catch(() => ({ results: [] })),
+    db
+      .prepare(
+        `SELECT * FROM feedback
+         WHERE status IN ('resolved', 'fixed', 'shipped', 'approved', 'acted_on')
+         ORDER BY COALESCE(decided_at, updated_at, created_at) DESC
+         LIMIT 20`
+      )
+      .all()
+      .catch(() => ({ results: [] })),
+  ]);
+
+  const proposedRows = proposedRes?.results || [];
+  const shippedValRows = shippedValRes?.results || [];
+  const shippedBboxRows = shippedBboxRes?.results || [];
+  const shippedFbRows = shippedFbRes?.results || [];
+
+  // Fallback voter lookup for shipped word_validations rows without latest_proposal_by_uid
+  const voteUidByWordKey = new Map();
+  const valKeysNeedingVoteLookup = shippedValRows
+    .filter((r) => !r.latest_proposal_by_uid)
+    .map((r) => r.word_key)
+    .filter(Boolean);
+  if (valKeysNeedingVoteLookup.length > 0) {
+    for (let i = 0; i < valKeysNeedingVoteLookup.length; i += 60) {
+      const slice = valKeysNeedingVoteLookup.slice(i, i + 60);
+      const placeholders = slice.map(() => '?').join(', ');
+      const votesRes = await db
+        .prepare(
+          `SELECT word_key, voter_uid FROM word_validation_votes
+           WHERE word_key IN (${placeholders}) AND verdict IN ('fix', 'yes')
+           ORDER BY created_at DESC`
+        )
+        .bind(...slice)
+        .all()
+        .catch(() => ({ results: [] }));
+      for (const vr of votesRes?.results || []) {
+        if (!voteUidByWordKey.has(vr.word_key) && vr.voter_uid) {
+          voteUidByWordKey.set(vr.word_key, vr.voter_uid);
+        }
+      }
+    }
+  }
+
+  // Gather all contributor uids and auth_user ids for strict public attribution lookup
+  const uidSet = new Set();
+  const userIdSet = new Set();
+  for (const r of proposedRows) {
+    if (r.latest_proposal_by_uid) uidSet.add(r.latest_proposal_by_uid);
+  }
+  for (const r of shippedValRows) {
+    const uid = r.latest_proposal_by_uid || voteUidByWordKey.get(r.word_key);
+    if (uid) uidSet.add(uid);
+  }
+  for (const r of shippedBboxRows) {
+    if (r.reporter_uid) uidSet.add(r.reporter_uid);
+    if (r.user_id) userIdSet.add(r.user_id);
+  }
+  for (const r of shippedFbRows) {
+    if (r.anon_user_id && r.anon_user_id !== 'anon_unknown') uidSet.add(r.anon_user_id);
+    if (r.user_id) userIdSet.add(r.user_id);
+  }
+
+  const contribsByUid = new Map();
+  const allUids = Array.from(uidSet);
+  for (let i = 0; i < allUids.length; i += 60) {
+    const slice = allUids.slice(i, i + 60);
+    const placeholders = slice.map(() => '?').join(', ');
+    const res = await db
+      .prepare(
+        `SELECT voter_uid, display_name, show_on_leaderboard, user_id
+         FROM contributors WHERE voter_uid IN (${placeholders})`
+      )
+      .bind(...slice)
+      .all()
+      .catch(() => ({ results: [] }));
+    for (const c of res?.results || []) {
+      contribsByUid.set(c.voter_uid, c);
+      if (c.user_id) userIdSet.add(c.user_id);
+    }
+  }
+
+  const authUsersById = new Map();
+  const allUserIds = Array.from(userIdSet);
+  for (let i = 0; i < allUserIds.length; i += 60) {
+    const slice = allUserIds.slice(i, i + 60);
+    const placeholders = slice.map(() => '?').join(', ');
+    const res = await db
+      .prepare(
+        `SELECT id, display_name, show_on_leaderboard
+         FROM auth_users WHERE id IN (${placeholders})`
+      )
+      .bind(...slice)
+      .all()
+      .catch(() => ({ results: [] }));
+    for (const u of res?.results || []) {
+      authUsersById.set(u.id, u);
+    }
+  }
+
+  const rawItems = [];
+
+  for (const r of proposedRows) {
+    const bookSlug = normalizeBookId(r.book_id) || String(r.book_id || '').trim();
+    const bookMeta = BOOK_BY_ID.get(bookSlug);
+    const bookName = r.book_name || bookMeta?.name || bookSlug;
+    const chapter = Number(r.chapter || 1);
+    const verse = Number(r.verse || 1);
+    const wordText = r.orig_word || r.ancient_word || r.gloss || 'Word';
+    const manuscriptName = r.manuscript_name || r.manuscript_id;
+    const campaignSlug =
+      r.campaign_slug ||
+      resolveCampaignSlugForRow(bookSlug, chapter, verse, r.manuscript_id) ||
+      'advent-nativity';
+    const reviewDeepLink = buildProposedReviewDeepLink({ ...r, campaign_slug: campaignSlug });
+    const ts = toFeedTimestamp(r.latest_proposal_at || r.updated_at || r.created_at);
+    const attr = resolveFeedPublicAuthor(
+      null,
+      r.latest_proposal_by_uid || null,
+      authUsersById,
+      contribsByUid
+    );
+
+    rawItems.push({
+      id: `val:${r.word_key}`,
+      kind: 'mapping_proposed',
+      title: `${bookName} ${chapter}:${verse} — ${wordText}`,
+      summary: `${manuscriptName} · Box adjustment${r.gloss ? ` for “${r.gloss}”` : ''} awaiting 2nd witness review.`,
+      bookId: bookSlug,
+      bookName,
+      chapter,
+      verse,
+      verseRef: `${bookName} ${chapter}:${verse}`,
+      manuscriptId: r.manuscript_id,
+      manuscriptName,
+      wordText,
+      campaignSlug,
+      needsSecondWitness: true,
+      deepLink: reviewDeepLink,
+      reviewDeepLink,
+      authorName: attr.authorName,
+      authorIsPublic: attr.authorIsPublic,
+      likeCount: 0,
+      likedByMe: false,
+      createdAt: ts.iso,
+      _sortMs: ts.ms,
+    });
+  }
+
+  for (const r of shippedValRows) {
+    const bookSlug = normalizeBookId(r.book_id) || String(r.book_id || '').trim();
+    const bookMeta = BOOK_BY_ID.get(bookSlug);
+    const bookName = r.book_name || bookMeta?.name || bookSlug;
+    const chapter = Number(r.chapter || 1);
+    const verse = Number(r.verse || 1);
+    const wordText = r.orig_word || r.ancient_word || r.gloss || 'Word';
+    const manuscriptName = r.manuscript_name || r.manuscript_id;
+    const ts = toFeedTimestamp(r.validated_at || r.updated_at || r.created_at);
+    const contribUid = r.latest_proposal_by_uid || voteUidByWordKey.get(r.word_key) || null;
+    const attr = resolveFeedPublicAuthor(null, contribUid, authUsersById, contribsByUid);
+
+    rawItems.push({
+      id: `val:${r.word_key}`,
+      kind: 'mapping_shipped',
+      title: `${bookName} ${chapter}:${verse} — ${wordText}`,
+      summary: `${manuscriptName} · Word alignment verified${r.validated_by === 'community_consensus' ? ' by 2-witness consensus' : r.validated_by === 'super_user' ? ' by scholar review' : ''}${r.gloss ? ` (“${r.gloss}”)` : ''}.`,
+      bookId: bookSlug,
+      bookName,
+      chapter,
+      verse,
+      verseRef: `${bookName} ${chapter}:${verse}`,
+      manuscriptId: r.manuscript_id,
+      manuscriptName,
+      wordText,
+      campaignSlug: r.campaign_slug || null,
+      needsSecondWitness: false,
+      deepLink: `?book=${encodeURIComponent(bookSlug)}&chapter=${chapter}&verse=${verse}`,
+      reviewDeepLink: null,
+      authorName: attr.authorName,
+      authorIsPublic: attr.authorIsPublic,
+      likeCount: 0,
+      likedByMe: false,
+      createdAt: ts.iso,
+      _sortMs: ts.ms,
+    });
+  }
+
+  for (const r of shippedBboxRows) {
+    const bookSlug = normalizeBookId(r.book_id) || String(r.book_id || '').trim();
+    const bookMeta = BOOK_BY_ID.get(bookSlug);
+    const bookName = r.book_name || bookMeta?.name || bookSlug;
+    const chapter = Number(r.chapter || 1);
+    const verse = Number(r.verse || 1);
+    const wordText = r.original_word || r.ancient_letters || 'Word box';
+    const manuscriptName = r.manuscript_name || r.manuscript_id;
+    const ts = toFeedTimestamp(r.updated_at || r.created_at);
+    const attr = resolveFeedPublicAuthor(
+      r.user_id || null,
+      r.reporter_uid || null,
+      authUsersById,
+      contribsByUid
+    );
+
+    rawItems.push({
+      id: `fix:${r.id}`,
+      kind: 'mapping_shipped',
+      title: `${bookName} ${chapter}:${verse} — ${wordText}`,
+      summary: `${manuscriptName} · Scroll box fix verified${r.gloss ? ` (“${r.gloss}”)` : ''}${r.gemini_reason ? ` — ${String(r.gemini_reason).slice(0, 120)}` : '.'}`,
+      bookId: bookSlug,
+      bookName,
+      chapter,
+      verse,
+      verseRef: `${bookName} ${chapter}:${verse}`,
+      manuscriptId: r.manuscript_id,
+      manuscriptName,
+      wordText,
+      campaignSlug: null,
+      needsSecondWitness: false,
+      deepLink: `?book=${encodeURIComponent(bookSlug)}&chapter=${chapter}&verse=${verse}`,
+      reviewDeepLink: null,
+      authorName: attr.authorName,
+      authorIsPublic: attr.authorIsPublic,
+      likeCount: 0,
+      likedByMe: false,
+      createdAt: ts.iso,
+      _sortMs: ts.ms,
+    });
+  }
+
+  for (const r of shippedFbRows) {
+    const ctx = safeJsonParse(r.context_json, {});
+    const bookSlug = ctx?.bookId ? normalizeBookId(ctx.bookId) : null;
+    const bookMeta = bookSlug ? BOOK_BY_ID.get(bookSlug) : null;
+    const chapter = Number.isInteger(Number(ctx?.chapter)) ? Number(ctx.chapter) : null;
+    const verse = Number.isInteger(Number(ctx?.verse)) ? Number(ctx.verse) : null;
+    const codexId = ctx?.codexId || ctx?.sourceId || null;
+    const deepLink = bookSlug
+      ? `?book=${encodeURIComponent(bookSlug)}${chapter ? `&chapter=${chapter}` : ''}${verse ? `&verse=${verse}` : ''}`
+      : codexId
+        ? `?codex=${encodeURIComponent(String(codexId))}`
+        : null;
+    const rawText = String(r.text || r.transcript || '').trim();
+    const title =
+      sanitizeDisplayName(String(r.title || '')).slice(0, 120) ||
+      (rawText ? rawText.slice(0, 80) : 'Community Product Improvement');
+    const baseSummary = String(
+      r.summary || rawText || 'Community feedback reviewed and shipped.'
+    )
+      .trim()
+      .slice(0, 220);
+    const ownerNote = String(r.owner_note || '').trim().slice(0, 160);
+    const summary =
+      ownerNote && !baseSummary.toLowerCase().includes(ownerNote.toLowerCase())
+        ? `${baseSummary} — ${ownerNote}`
+        : baseSummary;
+    const ts = toFeedTimestamp(r.decided_at || r.updated_at || r.created_at);
+    const attr = resolveFeedPublicAuthor(
+      r.user_id || null,
+      r.anon_user_id && r.anon_user_id !== 'anon_unknown' ? r.anon_user_id : null,
+      authUsersById,
+      contribsByUid
+    );
+
+    rawItems.push({
+      id: `fb:${r.id}`,
+      kind: 'feedback_shipped',
+      title,
+      summary,
+      bookId: bookSlug,
+      bookName: bookMeta?.name || null,
+      chapter,
+      verse,
+      verseRef: bookMeta && chapter ? `${bookMeta.name} ${chapter}${verse ? `:${verse}` : ''}` : null,
+      manuscriptId: codexId ? String(codexId) : null,
+      manuscriptName: r.category ? `${r.category} · ${r.app === 'mobile' ? 'Mobile' : 'Web'}` : null,
+      wordText: null,
+      campaignSlug: null,
+      needsSecondWitness: false,
+      deepLink,
+      reviewDeepLink: null,
+      authorName: attr.authorName,
+      authorIsPublic: attr.authorIsPublic,
+      likeCount: 0,
+      likedByMe: false,
+      createdAt: ts.iso,
+      _sortMs: ts.ms,
+    });
+  }
+
+  for (const rel of CURATED_APP_RELEASES) {
+    const ts = toFeedTimestamp(rel.createdAt);
+    rawItems.push({
+      ...rel,
+      likeCount: 0,
+      likedByMe: false,
+      _sortMs: ts.ms,
+    });
+  }
+
+  // Hydrate likeCount & likedByMe from improvement_likes
+  const allItemIds = Array.from(new Set(rawItems.map((it) => it.id)));
+  const likeCountById = new Map();
+  const likedByCallerIds = new Set();
+
+  for (let i = 0; i < allItemIds.length; i += 60) {
+    const slice = allItemIds.slice(i, i + 60);
+    const placeholders = slice.map(() => '?').join(', ');
+    const countsRes = await db
+      .prepare(
+        `SELECT item_id, COUNT(*) AS c FROM improvement_likes
+         WHERE item_id IN (${placeholders})
+         GROUP BY item_id`
+      )
+      .bind(...slice)
+      .all()
+      .catch(() => ({ results: [] }));
+    for (const row of countsRes?.results || []) {
+      likeCountById.set(row.item_id, Number(row.c || 0));
+    }
+
+    if (callerUserId || cleanAnonUid) {
+      let callerSql = '';
+      let callerParams = [];
+      if (callerUserId && cleanAnonUid) {
+        callerSql = `SELECT DISTINCT item_id FROM improvement_likes WHERE item_id IN (${placeholders}) AND (actor_uid = ? OR user_id = ? OR actor_uid = ?)`;
+        callerParams = [...slice, cleanAnonUid, callerUserId, `user_${callerUserId}`];
+      } else if (callerUserId) {
+        callerSql = `SELECT DISTINCT item_id FROM improvement_likes WHERE item_id IN (${placeholders}) AND (user_id = ? OR actor_uid = ?)`;
+        callerParams = [...slice, callerUserId, `user_${callerUserId}`];
+      } else {
+        callerSql = `SELECT DISTINCT item_id FROM improvement_likes WHERE item_id IN (${placeholders}) AND actor_uid = ?`;
+        callerParams = [...slice, cleanAnonUid];
+      }
+      const likedRes = await db
+        .prepare(callerSql)
+        .bind(...callerParams)
+        .all()
+        .catch(() => ({ results: [] }));
+      for (const row of likedRes?.results || []) {
+        likedByCallerIds.add(row.item_id);
+      }
+    }
+  }
+
+  for (const item of rawItems) {
+    item.likeCount = likeCountById.get(item.id) || 0;
+    item.likedByMe = likedByCallerIds.has(item.id);
+  }
+
+  rawItems.sort((a, b) => b._sortMs - a._sortMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  const newestProposed = rawItems.find((it) => it.kind === 'mapping_proposed');
+  const nextReviewDeepLink = newestProposed?.reviewDeepLink || '?campaign=advent-nativity';
+
+  const filtered = rawItems.filter((it) => {
+    if (activeFilter === 'needs_review') return it.needsSecondWitness === true;
+    if (activeFilter === 'mappings') {
+      return it.kind === 'mapping_proposed' || it.kind === 'mapping_shipped';
+    }
+    if (activeFilter === 'product') {
+      return it.kind === 'feedback_shipped' || it.kind === 'app_release';
+    }
+    return true;
+  });
+
+  const items = filtered.slice(0, safeLimit).map(({ _sortMs, ...rest }) => rest);
+
+  return {
+    ok: true,
+    filter: activeFilter,
+    stats: {
+      mappingsVerified:
+        Number(valCountsRow?.verified_count || 0) + Number(bboxDistinctCountRow?.c || 0),
+      mappingsProposed: Number(valCountsRow?.proposed_count || 0),
+      feedbackShipped: Number(fbCountRow?.c || 0) + CURATED_APP_RELEASES.length,
+      totalLikes: Number(totalLikesRow?.c || 0),
+    },
+    nextReviewDeepLink,
+    items,
+  };
+}
+
+async function toggleImprovementLike(db, { itemId, authUser = null, anonUid = null } = {}) {
+  await ensureAuthEngagementTables(db);
+  const cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
+  if (!cleanItemId || cleanItemId.length > 120) {
+    const err = new Error('itemId must be a non-empty string up to 120 characters');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanAnonUid = anonUid ? String(anonUid).trim().slice(0, 128) : null;
+  const userId = authUser?.id || null;
+  if (!cleanAnonUid && !userId) {
+    const err = new Error('anonUid or authenticated session is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const effectiveActorUid = cleanAnonUid || `user_${userId}`;
+
+  let existingWhere = '';
+  let existingParams = [];
+  if (userId && cleanAnonUid) {
+    existingWhere = `item_id = ? AND (actor_uid = ? OR user_id = ? OR actor_uid = ?)`;
+    existingParams = [cleanItemId, cleanAnonUid, userId, `user_${userId}`];
+  } else if (userId) {
+    existingWhere = `item_id = ? AND (user_id = ? OR actor_uid = ?)`;
+    existingParams = [cleanItemId, userId, `user_${userId}`];
+  } else {
+    existingWhere = `item_id = ? AND actor_uid = ?`;
+    existingParams = [cleanItemId, cleanAnonUid];
+  }
+
+  const existing = await db
+    .prepare(`SELECT id FROM improvement_likes WHERE ${existingWhere} LIMIT 1`)
+    .bind(...existingParams)
+    .first();
+
+  let liked = false;
+  if (existing?.id) {
+    await db
+      .prepare(`DELETE FROM improvement_likes WHERE ${existingWhere}`)
+      .bind(...existingParams)
+      .run();
+    liked = false;
+  } else {
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO improvement_likes (item_id, actor_uid, user_id, created_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .bind(cleanItemId, effectiveActorUid, userId, nowIso)
+      .run();
+    liked = true;
+  }
+
+  const countRow = await db
+    .prepare(`SELECT COUNT(*) AS c FROM improvement_likes WHERE item_id = ?`)
+    .bind(cleanItemId)
+    .first();
+  const likeCount = Number(countRow?.c || 0);
+
+  let isItemNeedingReview = false;
+  let suggestedReviewDeepLink = null;
+  if (cleanItemId.startsWith('val:')) {
+    const wordKey = cleanItemId.slice(4);
+    const valRow = await db
+      .prepare(
+        `SELECT word_key, status, book_id, chapter, verse, manuscript_id, campaign_slug
+         FROM word_validations WHERE word_key = ? LIMIT 1`
+      )
+      .bind(wordKey)
+      .first()
+      .catch(() => null);
+    if (valRow && valRow.status === 'proposed') {
+      isItemNeedingReview = true;
+      suggestedReviewDeepLink = buildProposedReviewDeepLink(valRow);
+    }
+  }
+
+  if (!suggestedReviewDeepLink) {
+    const topProposed = await db
+      .prepare(
+        `SELECT word_key, book_id, chapter, verse, manuscript_id, campaign_slug
+         FROM word_validations
+         WHERE status = 'proposed'
+         ORDER BY COALESCE(latest_proposal_at, updated_at, created_at) DESC
+         LIMIT 1`
+      )
+      .first()
+      .catch(() => null);
+    suggestedReviewDeepLink = topProposed
+      ? buildProposedReviewDeepLink(topProposed)
+      : '?campaign=advent-nativity';
+  }
+
+  return {
+    ok: true,
+    itemId: cleanItemId,
+    liked,
+    likeCount,
+    isItemNeedingReview,
+    suggestedReviewDeepLink,
+  };
 }
 
 export default {
@@ -5369,6 +6102,47 @@ export default {
             .run();
         }
         return jsonResponse(request, env, 200, { ok: true, unreadCount: 0 });
+      }
+
+      // GET /api/improvements/feed?anonUid=<uid>&filter=all|needs_review|mappings|product&limit=40
+      if (request.method === 'GET' && pathname === '/api/improvements/feed') {
+        await ensureAuthEngagementTables(db);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          url.searchParams.get('anonUid') ||
+            url.searchParams.get('anon_uid') ||
+            url.searchParams.get('voterUid') ||
+            ''
+        )
+          .trim()
+          .slice(0, 128);
+        const filter = url.searchParams.get('filter') || 'all';
+        const limit = url.searchParams.get('limit') || '40';
+        const feed = await getImprovementsFeed(db, {
+          authUser,
+          anonUid: anonUid || null,
+          filter,
+          limit,
+        });
+        return jsonResponse(request, env, 200, feed);
+      }
+
+      // POST /api/improvements/like
+      if (request.method === 'POST' && pathname === '/api/improvements/like') {
+        await ensureAuthEngagementTables(db);
+        const body = await readJsonLimited(request, 32 * 1024);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          body?.anonUid || body?.anon_uid || body?.voterUid || body?.anonUserId || ''
+        )
+          .trim()
+          .slice(0, 128);
+        const result = await toggleImprovementLike(db, {
+          itemId: body?.itemId,
+          authUser,
+          anonUid: anonUid || null,
+        });
+        return jsonResponse(request, env, 200, result);
       }
 
       // POST /api/bbox-fix (or /api/bbox-fixes)

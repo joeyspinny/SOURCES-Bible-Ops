@@ -370,3 +370,15 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_uid_read ON notifications(recipient_uid, is_read, created_at);
+
+CREATE TABLE IF NOT EXISTS improvement_likes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id TEXT NOT NULL,
+  actor_uid TEXT NOT NULL,
+  user_id TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(item_id, actor_uid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_improvement_likes_item ON improvement_likes(item_id);
+
