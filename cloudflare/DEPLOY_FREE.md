@@ -108,3 +108,48 @@ In **BOTH** GitHub repos (`joeyspinny/SOURCES-Bible-Mobile` and `joeyspinny/SOUR
    - The user’s note + voice transcript + link to play the voice clip
    - The **annotated screenshot attached directly in the email**
    - **1-click `Approve & Act` and `Dismiss` buttons** (cryptographically signed with HMAC-SHA256—just tap from your phone inbox!) plus a link to your `/dashboard`.
+
+---
+
+## Optional OAuth (Google + GitHub), Magic-Link Sign-In & 5-Tier Engagement Ladder
+
+Signing in is **100% optional** for readers and contributors. Even without OAuth keys, **1-click Email Magic-Link Sign-In** works automatically whenever `RESEND_API_KEY` is configured.
+
+### 1. Apply the Zero-Downtime D1 Migration (Existing Databases)
+If you already created `sources-bible-ops-db` earlier, run:
+```bash
+node scripts/migrate_d1_auth_engagement.mjs --remote
+```
+*(The Worker also runs a lazy `ensureAuthEngagementTables()` check on first auth/engagement/notification request so zero-downtime deploys never fail.)*
+
+### 2. Set OAuth & Session Secrets (Optional)
+```bash
+# Strong random secret for HMAC-signing OAuth state payloads (recommended)
+npx wrangler secret put AUTH_SESSION_SECRET --config cloudflare/wrangler.toml
+
+# Optional: Google OAuth 2.0 (https://console.cloud.google.com/apis/credentials)
+npx wrangler secret put GOOGLE_CLIENT_ID --config cloudflare/wrangler.toml
+npx wrangler secret put GOOGLE_CLIENT_SECRET --config cloudflare/wrangler.toml
+
+# Optional: GitHub OAuth App (https://github.com/settings/developers)
+npx wrangler secret put GITHUB_OAUTH_CLIENT_ID --config cloudflare/wrangler.toml
+npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET --config cloudflare/wrangler.toml
+```
+
+### 3. Register OAuth Callback URLs
+In your Google Cloud OAuth 2.0 Client and GitHub OAuth App settings, register these exact callback URLs (replace `<your-subdomain>` with your `workers.dev` subdomain):
+- **Google Authorized Redirect URI:**
+  `https://sources-bible-ops.<your-subdomain>.workers.dev/api/auth/callback/google`
+- **GitHub Authorization Callback URL:**
+  `https://sources-bible-ops.<your-subdomain>.workers.dev/api/auth/callback/github`
+- **Native Capacitor Mobile Deep-Link Return Scheme:**
+  `sourcesbible://auth/callback`
+
+### 4. Allowed Post-Login Redirect Targets
+For open-redirect protection, `/api/auth/start/:provider` and `/api/auth/magic-link` only redirect back to:
+- `https://sources-bible.pages.dev` (and `*.sources-bible.pages.dev`)
+- `https://sources-bible-mobile.pages.dev` (and `*.sources-bible-mobile.pages.dev`)
+- `https://sources-bible-mobile-preview.pages.dev` (and `*.sources-bible-mobile-preview.pages.dev`)
+- `http://localhost` / `http://127.0.0.1` (local dev)
+- `sourcesbible://auth/callback` (Capacitor iOS/Android app)
+

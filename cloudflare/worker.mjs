@@ -448,6 +448,7 @@ function hydrateFeedbackRow(row) {
     id: row.id,
     app: row.app,
     anonUserId: row.anon_user_id,
+    userId: row.user_id || null,
     sessionId: row.session_id,
     text: row.text,
     transcript: row.transcript,
@@ -1921,6 +1922,9 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
     .run();
 
   const updated = await getFeedbackById(db, existing.id);
+  await maybeNotifyFeedbackActedOn(db, updated || existing, 'approved', ownerNote || '').catch(
+    (err) => console.warn('[cf-notify] owner approval notify failed:', err?.message || err)
+  );
   return { item: updated, github: githubStatus };
 }
 
@@ -1966,6 +1970,8 @@ async function ensureBboxFixesTable(db) {
         old_box_px_json TEXT NOT NULL,
         new_box_px_json TEXT NOT NULL,
         reporter_email TEXT,
+        reporter_uid TEXT,
+        user_id TEXT,
         share_url TEXT,
         status TEXT NOT NULL DEFAULT 'verifying',
         gemini_verified INTEGER NOT NULL DEFAULT 0,
@@ -1978,6 +1984,12 @@ async function ensureBboxFixesTable(db) {
       )`
     )
     .run();
+  try {
+    await db.prepare(`ALTER TABLE bbox_fixes ADD COLUMN reporter_uid TEXT`).run();
+  } catch {}
+  try {
+    await db.prepare(`ALTER TABLE bbox_fixes ADD COLUMN user_id TEXT`).run();
+  } catch {}
 }
 
 function formatBboxFixRow(row) {
@@ -2242,6 +2254,34 @@ async function runBboxVerificationPipeline(db, env, id, payload, imageBase64, im
         )
         .run();
       await sendBboxContributorEmail(env, payload, verification, commitRes.sha, etaText);
+      const fixRow = await db
+        .prepare(`SELECT reporter_uid, user_id FROM bbox_fixes WHERE id = ?`)
+        .bind(id)
+        .first()
+        .catch(() => null);
+      const recipientUid = fixRow?.reporter_uid || payload.anonUid || payload.anonUserId || payload.voterUid || null;
+      const recipientUserId = fixRow?.user_id || null;
+      if (recipientUid || recipientUserId) {
+        const refLabel = `${payload.bookName || payload.bookId} ${payload.chapter}:${payload.verse}`;
+        const wordLabel = payload.originalWord || payload.ancientLetters || 'word';
+        await ensureAuthEngagementTables(db);
+        await recordEngagementEvent(db, {
+          actorUid: recipientUid || `user_${recipientUserId}`,
+          userId: recipientUserId,
+          eventKey: 'mapping_accepted',
+          meta: { bboxFixId: id, bookId: payload.bookId, chapter: payload.chapter, verse: payload.verse },
+        }).catch(() => null);
+        await createNotification(db, {
+          recipientUid,
+          userId: recipientUserId,
+          kind: 'mapping_accepted',
+          title: 'Your scroll box fix was accepted!',
+          body: `Verified your bounding box for ${wordLabel} (${refLabel}). +50 XP earned!`,
+          deepLink: `/?book=${encodeURIComponent(payload.bookId)}&chapter=${Math.max(1, Math.floor(Number(payload.chapter) || 1))}&verse=${Math.max(1, Math.floor(Number(payload.verse) || 1))}&manuscript=${encodeURIComponent(payload.manuscriptId)}`,
+          relatedId: id,
+          xpAwarded: 50,
+        }).catch(() => null);
+      }
     } else {
       await db
         .prepare(
@@ -3417,6 +3457,1076 @@ function normalizeValidationRecordInput(raw, now) {
   };
 }
 
+// ============================================================================
+// Optional OAuth (Google + GitHub), Magic-Link, 5-Tier Engagement Ladder,
+// Optional-Name Leaderboard & Notifications
+// ============================================================================
+
+const _ensuredAuthDbs = new WeakSet();
+
+async function ensureAuthEngagementTables(envOrDb) {
+  const db = envOrDb?.DB || envOrDb;
+  if (!db) return;
+  if (_ensuredAuthDbs.has(db)) return;
+
+  const ddlStatements = [
+    `CREATE TABLE IF NOT EXISTS auth_users (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      provider_sub TEXT NOT NULL,
+      email TEXT,
+      display_name TEXT,
+      avatar_url TEXT,
+      show_on_leaderboard INTEGER NOT NULL DEFAULT 0,
+      xp INTEGER NOT NULL DEFAULT 0,
+      tier_level INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(provider, provider_sub)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_users_email ON auth_users(email)`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_users_xp ON auth_users(xp DESC, updated_at ASC)`,
+    `CREATE TABLE IF NOT EXISTS auth_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id)`,
+    `CREATE TABLE IF NOT EXISTS magic_login_tokens (
+      token_hash TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      display_name TEXT,
+      redirect_url TEXT,
+      anon_uid TEXT,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS engagement_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_uid TEXT NOT NULL,
+      user_id TEXT,
+      event_key TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      xp INTEGER NOT NULL DEFAULT 0,
+      meta_json TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_engagement_events_actor ON engagement_events(actor_uid, event_key)`,
+    `CREATE INDEX IF NOT EXISTS idx_engagement_events_user ON engagement_events(user_id, event_key)`,
+    `CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      recipient_uid TEXT,
+      user_id TEXT,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      deep_link TEXT,
+      related_id TEXT,
+      xp_awarded INTEGER NOT NULL DEFAULT 0,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_notifications_uid_read ON notifications(recipient_uid, is_read, created_at)`,
+  ];
+
+  for (const sql of ddlStatements) {
+    await db.prepare(sql).run();
+  }
+
+  const alterStatements = [
+    `ALTER TABLE contributors ADD COLUMN show_on_leaderboard INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE contributors ADD COLUMN user_id TEXT`,
+    `ALTER TABLE feedback ADD COLUMN user_id TEXT`,
+    `ALTER TABLE bbox_fixes ADD COLUMN reporter_uid TEXT`,
+    `ALTER TABLE bbox_fixes ADD COLUMN user_id TEXT`,
+  ];
+  for (const sql of alterStatements) {
+    try {
+      await db.prepare(sql).run();
+    } catch {}
+  }
+
+  _ensuredAuthDbs.add(db);
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function bytesToHexLower(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function constantTimeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function base64UrlEncodeStr(str) {
+  return utf8ToBase64(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlDecodeStr(b64u) {
+  const clean = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = clean.length % 4 === 0 ? '' : '='.repeat(4 - (clean.length % 4));
+  return base64ToUtf8(clean + pad);
+}
+
+async function sha256Hex(value) {
+  const buf = await globalThis.crypto.subtle.digest('SHA-256', textEncoder.encode(String(value || '')));
+  return bytesToHexLower(new Uint8Array(buf));
+}
+
+function getAuthHmacSecret(env = {}) {
+  return String(env.AUTH_SESSION_SECRET || env.OPS_ADMIN_TOKEN || 'sources-bible-fallback-hmac');
+}
+
+async function hmacSha256Hex(secret, message) {
+  const key = await globalThis.crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await globalThis.crypto.subtle.sign('HMAC', key, textEncoder.encode(String(message)));
+  return bytesToHexLower(new Uint8Array(sig));
+}
+
+async function signOAuthState(env, payload) {
+  const encoded = base64UrlEncodeStr(JSON.stringify(payload));
+  const sig = await hmacSha256Hex(getAuthHmacSecret(env), encoded);
+  return `${encoded}.${sig}`;
+}
+
+async function verifyOAuthState(env, stateStr, expectedProvider, maxAgeMs = 15 * 60 * 1000) {
+  if (!stateStr || typeof stateStr !== 'string') return null;
+  const dotIdx = stateStr.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const encoded = stateStr.slice(0, dotIdx);
+  const providedSig = stateStr.slice(dotIdx + 1).trim().toLowerCase();
+  const expectedSig = await hmacSha256Hex(getAuthHmacSecret(env), encoded);
+  if (!constantTimeEqualStr(expectedSig, providedSig)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(base64UrlDecodeStr(encoded));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (expectedProvider && parsed.provider !== expectedProvider) return null;
+  const ts = Number(parsed.ts);
+  const now = Date.now();
+  if (!Number.isFinite(ts) || now - ts > maxAgeMs || ts > now + 60_000) return null;
+  return parsed;
+}
+
+function isAllowedRedirectUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'sourcesbible:') {
+    return (
+      parsed.hostname.toLowerCase() === 'auth' &&
+      (parsed.pathname === '/callback' || parsed.pathname === '/callback/')
+    );
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+  if (parsed.protocol === 'http:') {
+    return isLocalHost;
+  }
+  if (parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (isLocalHost) return true;
+  const allowedDomains = [
+    'sources-bible.pages.dev',
+    'sources-bible-mobile.pages.dev',
+    'sources-bible-mobile-preview.pages.dev',
+  ];
+  return allowedDomains.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+function appendAuthTokenToRedirect(redirectUrl, rawToken) {
+  const u = new URL(redirectUrl);
+  u.searchParams.set('auth_token', rawToken);
+  return u.toString();
+}
+
+function extractBearerToken(request) {
+  const authHeader = request.headers.get('Authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token || null;
+}
+
+function hydrateAuthUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    provider: row.provider,
+    email: row.email || null,
+    displayName: row.display_name || null,
+    avatarUrl: row.avatar_url || null,
+    showOnLeaderboard: Boolean(row.show_on_leaderboard),
+    xp: Number(row.xp || 0),
+    tierLevel: Number(row.tier_level || 1),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function resolveAuthUser(db, request) {
+  const rawToken = extractBearerToken(request);
+  if (!rawToken) return null;
+  await ensureAuthEngagementTables(db);
+  const tokenHash = await sha256Hex(rawToken);
+  const nowIso = new Date().toISOString();
+  const row = await db
+    .prepare(
+      `SELECT u.*
+       FROM auth_sessions s
+       INNER JOIN auth_users u ON s.user_id = u.id
+       WHERE s.token_hash = ? AND s.expires_at > ?
+       LIMIT 1`
+    )
+    .bind(tokenHash, nowIso)
+    .first();
+  return row || null;
+}
+
+async function upsertAuthUser(db, { provider, providerSub, email = null, displayName = null, avatarUrl = null }) {
+  await ensureAuthEngagementTables(db);
+  const nowIso = new Date().toISOString();
+  const cleanProvider = String(provider || '').trim().toLowerCase().slice(0, 32);
+  const cleanSub = String(providerSub || '').trim().slice(0, 256);
+  const cleanEmail = email ? String(email).trim().toLowerCase().slice(0, 256) : null;
+  const cleanName = sanitizeDisplayName(String(displayName || '')).slice(0, 64) || null;
+  const cleanAvatar = avatarUrl ? String(avatarUrl).trim().slice(0, 600) : null;
+  const candidateId = `usr_${randomHex(8)}`;
+
+  await db
+    .prepare(
+      `INSERT INTO auth_users (
+        id, provider, provider_sub, email, display_name, avatar_url,
+        show_on_leaderboard, xp, tier_level, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?)
+      ON CONFLICT(provider, provider_sub) DO UPDATE SET
+        email = COALESCE(excluded.email, auth_users.email),
+        display_name = COALESCE(NULLIF(auth_users.display_name, ''), excluded.display_name),
+        avatar_url = COALESCE(excluded.avatar_url, auth_users.avatar_url),
+        updated_at = excluded.updated_at`
+    )
+    .bind(candidateId, cleanProvider, cleanSub, cleanEmail, cleanName, cleanAvatar, nowIso, nowIso)
+    .run();
+
+  return db
+    .prepare(`SELECT * FROM auth_users WHERE provider = ? AND provider_sub = ? LIMIT 1`)
+    .bind(cleanProvider, cleanSub)
+    .first();
+}
+
+async function createAuthSession(db, userId) {
+  await ensureAuthEngagementTables(db);
+  const rawToken = `sbt_${randomHex(24)}`;
+  const tokenHash = await sha256Hex(rawToken);
+  const now = Date.now();
+  const createdAt = new Date(now).toISOString();
+  const expiresAt = new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO auth_sessions (token_hash, user_id, expires_at, created_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .bind(tokenHash, userId, expiresAt, createdAt)
+    .run();
+  return { rawToken, expiresAt };
+}
+
+const ENGAGEMENT_TIERS = [
+  {
+    level: 1,
+    key: 'explorer',
+    name: 'Explorer',
+    minXp: 0,
+    requirement: 'Explore the 3D Bible, manuscripts, codex reader, and word studies',
+  },
+  {
+    level: 2,
+    key: 'witness',
+    name: 'Witness',
+    minXp: 100,
+    requirement: '100+ XP or 2+ manuscript word validations',
+  },
+  {
+    level: 3,
+    key: 'scribe',
+    name: 'Scribe',
+    minXp: 250,
+    requirement: '250+ XP or 1+ proposed mapping fix',
+  },
+  {
+    level: 4,
+    key: 'steward',
+    name: 'Steward',
+    minXp: 500,
+    requirement: '500+ XP or 2+ accepted mapping fixes',
+  },
+  {
+    level: 5,
+    key: 'co_creator',
+    name: 'Co-Creator',
+    minXp: 900,
+    requirement: '900+ XP or 1+ accepted mapping fix AND 1+ acted-on product feedback',
+  },
+];
+
+const ENGAGEMENT_EVENT_CATALOG = {
+  explore_3d_bible: { xp: 15, eventType: 'milestone', oneTime: true, tier: 1, label: 'Explore the 3D Bible' },
+  open_manuscript: { xp: 15, eventType: 'milestone', oneTime: true, tier: 1, label: 'Open a manuscript folio' },
+  open_codex_reader: { xp: 15, eventType: 'milestone', oneTime: true, tier: 1, label: 'Open the Codex Reader' },
+  tap_original_word: { xp: 15, eventType: 'milestone', oneTime: true, tier: 1, label: 'Tap an original Hebrew/Greek word' },
+  run_unified_search: { xp: 15, eventType: 'milestone', oneTime: true, tier: 1, label: 'Run a unified Scripture search' },
+  read_5_minutes: { xp: 25, eventType: 'milestone', oneTime: true, tier: 1, label: 'Read Scripture for 5+ minutes' },
+  validate_word: { xp: 15, eventType: 'contribution', oneTime: false, tier: 2, label: 'Validate a manuscript mapping' },
+  approve_clean_verse: { xp: 25, eventType: 'contribution', oneTime: false, tier: 2, label: 'Approve a clean verse' },
+  propose_mapping_fix: { xp: 30, eventType: 'contribution', oneTime: false, tier: 3, label: 'Propose a mapping fix' },
+  submit_feedback: { xp: 20, eventType: 'contribution', oneTime: false, tier: 3, label: 'Share product feedback' },
+  mapping_accepted: { xp: 50, eventType: 'milestone_award', oneTime: false, tier: 4, label: 'Mapping fix accepted' },
+  download_offline_pack: { xp: 30, eventType: 'milestone', oneTime: true, tier: 4, label: 'Download an offline imagery pack' },
+  feedback_acted_on: { xp: 100, eventType: 'milestone_award', oneTime: false, tier: 5, label: 'Product feedback acted on' },
+};
+
+const ONE_TIME_MILESTONE_KEYS = Object.keys(ENGAGEMENT_EVENT_CATALOG).filter(
+  (k) => ENGAGEMENT_EVENT_CATALOG[k].oneTime
+);
+
+function computeEngagementProfile(
+  events = [],
+  { authUser = null, contributor = null, unreadNotifications = 0, rank = null } = {}
+) {
+  let xp = 0;
+  let validations = 0;
+  let proposedFixes = 0;
+  let acceptedMappings = 0;
+  let feedbackSubmitted = 0;
+  let feedbackActedOn = 0;
+  let offlinePacks = 0;
+  const completedMilestoneTimes = new Map();
+
+  for (const ev of events) {
+    const key = String(ev.event_key || ev.eventKey || '');
+    const evXp = Number(ev.xp || 0);
+    xp += Number.isFinite(evXp) ? evXp : 0;
+    if (key === 'validate_word' || key === 'approve_clean_verse') validations += 1;
+    if (key === 'propose_mapping_fix') proposedFixes += 1;
+    if (key === 'mapping_accepted') acceptedMappings += 1;
+    if (key === 'submit_feedback') feedbackSubmitted += 1;
+    if (key === 'feedback_acted_on') feedbackActedOn += 1;
+    if (key === 'download_offline_pack') offlinePacks += 1;
+    if (ENGAGEMENT_EVENT_CATALOG[key]?.oneTime && !completedMilestoneTimes.has(key)) {
+      completedMilestoneTimes.set(key, ev.created_at || ev.createdAt || null);
+    }
+  }
+
+  let tierLevel = 1;
+  if (xp >= 900 || (acceptedMappings >= 1 && feedbackActedOn >= 1)) {
+    tierLevel = 5;
+  } else if (xp >= 500 || acceptedMappings >= 2) {
+    tierLevel = 4;
+  } else if (xp >= 250 || proposedFixes >= 1) {
+    tierLevel = 3;
+  } else if (xp >= 100 || validations >= 2) {
+    tierLevel = 2;
+  }
+
+  const tier = ENGAGEMENT_TIERS[tierLevel - 1];
+  const nextTier = tierLevel < 5 ? ENGAGEMENT_TIERS[tierLevel] : null;
+  const progressPct = nextTier
+    ? Math.max(0, Math.min(100, Math.round((xp / Math.max(1, nextTier.minXp)) * 100)))
+    : 100;
+
+  const milestones = ONE_TIME_MILESTONE_KEYS.map((key) => {
+    const def = ENGAGEMENT_EVENT_CATALOG[key];
+    const completedAt = completedMilestoneTimes.get(key) || null;
+    return {
+      key,
+      label: def.label,
+      xp: def.xp,
+      tier: def.tier,
+      completed: completedMilestoneTimes.has(key),
+      completedAt,
+    };
+  });
+
+  const tiers = ENGAGEMENT_TIERS.map((t) => ({
+    ...t,
+    unlocked: t.level <= tierLevel,
+    current: t.level === tierLevel,
+  }));
+
+  const showOnLeaderboard = authUser
+    ? Boolean(authUser.show_on_leaderboard)
+    : contributor
+      ? Boolean(contributor.show_on_leaderboard)
+      : false;
+  const displayName = authUser?.display_name || contributor?.display_name || null;
+
+  return {
+    xp,
+    tier,
+    nextTier,
+    progressPct,
+    tiers,
+    milestones,
+    counts: {
+      eventsTotal: events.length,
+      milestonesCompleted: completedMilestoneTimes.size,
+      milestonesTotal: ONE_TIME_MILESTONE_KEYS.length,
+      validations,
+      proposedFixes,
+      acceptedMappings,
+      feedbackSubmitted,
+      feedbackActedOn,
+      offlinePacks,
+    },
+    unreadNotifications: Number(unreadNotifications || 0),
+    rank: rank ?? null,
+    showOnLeaderboard,
+    displayName,
+  };
+}
+
+async function getEngagementEventsForActor(db, { userId = null, anonUid = null } = {}) {
+  await ensureAuthEngagementTables(db);
+  if (userId && anonUid) {
+    const res = await db
+      .prepare(
+        `SELECT * FROM engagement_events
+         WHERE user_id = ? OR (actor_uid = ? AND (user_id IS NULL OR user_id = ''))
+         ORDER BY id ASC`
+      )
+      .bind(userId, anonUid)
+      .all();
+    return res?.results || [];
+  }
+  if (userId) {
+    const res = await db
+      .prepare(`SELECT * FROM engagement_events WHERE user_id = ? ORDER BY id ASC`)
+      .bind(userId)
+      .all();
+    return res?.results || [];
+  }
+  if (anonUid) {
+    const res = await db
+      .prepare(`SELECT * FROM engagement_events WHERE actor_uid = ? ORDER BY id ASC`)
+      .bind(anonUid)
+      .all();
+    return res?.results || [];
+  }
+  return [];
+}
+
+async function getUnreadNotificationCount(db, { userId = null, anonUid = null } = {}) {
+  await ensureAuthEngagementTables(db);
+  let row = null;
+  if (userId && anonUid) {
+    row = await db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM notifications
+         WHERE is_read = 0 AND (user_id = ? OR (recipient_uid = ? AND (user_id IS NULL OR user_id = '')))`
+      )
+      .bind(userId, anonUid)
+      .first();
+  } else if (userId) {
+    row = await db
+      .prepare(`SELECT COUNT(*) AS c FROM notifications WHERE is_read = 0 AND user_id = ?`)
+      .bind(userId)
+      .first();
+  } else if (anonUid) {
+    row = await db
+      .prepare(`SELECT COUNT(*) AS c FROM notifications WHERE is_read = 0 AND recipient_uid = ?`)
+      .bind(anonUid)
+      .first();
+  }
+  return Number(row?.c || 0);
+}
+
+async function getEngagementLeaderboardRank(db, xp) {
+  await ensureAuthEngagementTables(db);
+  const [authAhead, guestAhead] = await Promise.all([
+    db
+      .prepare(`SELECT COUNT(*) AS c FROM auth_users WHERE show_on_leaderboard = 1 AND xp > ?`)
+      .bind(xp)
+      .first(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM contributors c
+         WHERE c.show_on_leaderboard = 1
+           AND (c.user_id IS NULL OR c.user_id = '')
+           AND MAX(c.xp, COALESCE((SELECT SUM(e.xp) FROM engagement_events e WHERE e.actor_uid = c.voter_uid), 0)) > ?`
+      )
+      .bind(xp)
+      .first(),
+  ]);
+  return Number(authAhead?.c || 0) + Number(guestAhead?.c || 0) + 1;
+}
+
+async function getEngagementProfileForActor(db, { authUser = null, anonUid = null } = {}) {
+  await ensureAuthEngagementTables(db);
+  const userId = authUser?.id || null;
+  const cleanAnon = anonUid ? String(anonUid).trim().slice(0, 128) : null;
+  const [events, unreadNotifications, contributor] = await Promise.all([
+    getEngagementEventsForActor(db, { userId, anonUid: cleanAnon }),
+    getUnreadNotificationCount(db, { userId, anonUid: cleanAnon }),
+    cleanAnon
+      ? db.prepare(`SELECT * FROM contributors WHERE voter_uid = ? LIMIT 1`).bind(cleanAnon).first()
+      : userId
+        ? db.prepare(`SELECT * FROM contributors WHERE user_id = ? LIMIT 1`).bind(userId).first()
+        : Promise.resolve(null),
+  ]);
+  const preliminary = computeEngagementProfile(events, {
+    authUser,
+    contributor,
+    unreadNotifications,
+  });
+  const rank = await getEngagementLeaderboardRank(db, preliminary.xp);
+  return {
+    ...preliminary,
+    rank,
+  };
+}
+
+async function mergeAnonUidToUser(db, anonUid, userId) {
+  if (!anonUid || !userId) return;
+  await ensureAuthEngagementTables(db);
+  const cleanAnon = String(anonUid).trim().slice(0, 128);
+  if (!cleanAnon) return;
+
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE engagement_events SET user_id = ? WHERE actor_uid = ? AND (user_id IS NULL OR user_id = '')`
+      )
+      .bind(userId, cleanAnon),
+    db
+      .prepare(
+        `UPDATE notifications SET user_id = ? WHERE recipient_uid = ? AND (user_id IS NULL OR user_id = '')`
+      )
+      .bind(userId, cleanAnon),
+    db
+      .prepare(
+        `UPDATE feedback SET user_id = ? WHERE anon_user_id = ? AND (user_id IS NULL OR user_id = '')`
+      )
+      .bind(userId, cleanAnon),
+    db
+      .prepare(
+        `UPDATE contributors SET user_id = ? WHERE voter_uid = ? AND (user_id IS NULL OR user_id = '')`
+      )
+      .bind(userId, cleanAnon),
+    db
+      .prepare(
+        `UPDATE bbox_fixes SET user_id = ? WHERE reporter_uid = ? AND (user_id IS NULL OR user_id = '')`
+      )
+      .bind(userId, cleanAnon),
+  ]);
+
+  const events = await getEngagementEventsForActor(db, { userId });
+  const profile = computeEngagementProfile(events);
+  const nowIso = new Date().toISOString();
+  await db
+    .prepare(`UPDATE auth_users SET xp = ?, tier_level = ?, updated_at = ? WHERE id = ?`)
+    .bind(profile.xp, profile.tier.level, nowIso, userId)
+    .run();
+}
+
+async function createNotification(
+  db,
+  {
+    recipientUid = null,
+    userId = null,
+    kind,
+    title,
+    body,
+    deepLink = null,
+    relatedId = null,
+    xpAwarded = 0,
+  }
+) {
+  await ensureAuthEngagementTables(db);
+  const cleanUid = recipientUid ? String(recipientUid).trim().slice(0, 128) : null;
+  let resolvedUserId = userId ? String(userId).trim().slice(0, 128) : null;
+  if (!resolvedUserId && cleanUid) {
+    const cRow = await db
+      .prepare(`SELECT user_id FROM contributors WHERE voter_uid = ? LIMIT 1`)
+      .bind(cleanUid)
+      .first()
+      .catch(() => null);
+    if (cRow?.user_id) resolvedUserId = cRow.user_id;
+  }
+  if (!cleanUid && !resolvedUserId) return null;
+
+  const id = `notif_${Date.now()}_${randomHex(4)}`;
+  const createdAt = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO notifications (
+        id, recipient_uid, user_id, kind, title, body, deep_link, related_id, xp_awarded, is_read, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    )
+    .bind(
+      id,
+      cleanUid,
+      resolvedUserId,
+      String(kind || 'info').slice(0, 48),
+      String(title || '').slice(0, 180),
+      String(body || '').slice(0, 600),
+      deepLink ? String(deepLink).slice(0, 400) : null,
+      relatedId ? String(relatedId).slice(0, 200) : null,
+      Number(xpAwarded || 0),
+      createdAt
+    )
+    .run();
+  return {
+    id,
+    kind,
+    title,
+    body,
+    deepLink: deepLink || null,
+    relatedId: relatedId || null,
+    xpAwarded: Number(xpAwarded || 0),
+    isRead: false,
+    createdAt,
+  };
+}
+
+function hydrateNotificationRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    kind: row.kind,
+    title: row.title,
+    body: row.body,
+    deepLink: row.deep_link || null,
+    relatedId: row.related_id || null,
+    xpAwarded: Number(row.xp_awarded || 0),
+    isRead: Boolean(row.is_read),
+    createdAt: row.created_at,
+  };
+}
+
+async function getNotificationsForActor(db, { userId = null, anonUid = null, limit = 40 } = {}) {
+  await ensureAuthEngagementTables(db);
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 40));
+  let res = { results: [] };
+  if (userId && anonUid) {
+    res = await db
+      .prepare(
+        `SELECT * FROM notifications
+         WHERE user_id = ? OR (recipient_uid = ? AND (user_id IS NULL OR user_id = ''))
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`
+      )
+      .bind(userId, anonUid, safeLimit)
+      .all();
+  } else if (userId) {
+    res = await db
+      .prepare(
+        `SELECT * FROM notifications
+         WHERE user_id = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`
+      )
+      .bind(userId, safeLimit)
+      .all();
+  } else if (anonUid) {
+    res = await db
+      .prepare(
+        `SELECT * FROM notifications
+         WHERE recipient_uid = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`
+      )
+      .bind(anonUid, safeLimit)
+      .all();
+  }
+  const unreadCount = await getUnreadNotificationCount(db, { userId, anonUid });
+  return {
+    unreadCount,
+    notifications: (res?.results || []).map(hydrateNotificationRow),
+  };
+}
+
+async function recordEngagementEvent(
+  db,
+  {
+    actorUid = null,
+    userId = null,
+    eventKey,
+    eventType = null,
+    meta = null,
+    skipTierUpNotif = false,
+  }
+) {
+  await ensureAuthEngagementTables(db);
+  const def = ENGAGEMENT_EVENT_CATALOG[eventKey];
+  if (!def) {
+    const err = new Error(`Unsupported eventKey "${eventKey}"`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let resolvedUserId = userId ? String(userId).trim().slice(0, 128) : null;
+  const cleanActorUid = actorUid
+    ? String(actorUid).trim().slice(0, 128)
+    : resolvedUserId
+      ? `user_${resolvedUserId}`
+      : null;
+
+  if (!cleanActorUid && !resolvedUserId) {
+    const err = new Error('anonUid or authenticated session is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!resolvedUserId && cleanActorUid) {
+    const cRow = await db
+      .prepare(`SELECT user_id FROM contributors WHERE voter_uid = ? LIMIT 1`)
+      .bind(cleanActorUid)
+      .first()
+      .catch(() => null);
+    if (cRow?.user_id) resolvedUserId = cRow.user_id;
+  }
+
+  const authUser = resolvedUserId
+    ? await db.prepare(`SELECT * FROM auth_users WHERE id = ? LIMIT 1`).bind(resolvedUserId).first()
+    : null;
+
+  if (def.oneTime) {
+    const existing = resolvedUserId
+      ? await db
+          .prepare(
+            `SELECT id FROM engagement_events
+             WHERE event_key = ? AND (user_id = ? OR actor_uid = ?)
+             LIMIT 1`
+          )
+          .bind(eventKey, resolvedUserId, cleanActorUid)
+          .first()
+      : await db
+          .prepare(
+            `SELECT id FROM engagement_events
+             WHERE event_key = ? AND actor_uid = ?
+             LIMIT 1`
+          )
+          .bind(eventKey, cleanActorUid)
+          .first();
+
+    if (existing?.id) {
+      const engagement = await getEngagementProfileForActor(db, {
+        authUser,
+        anonUid: cleanActorUid,
+      });
+      return {
+        recorded: false,
+        deduplicated: true,
+        xpAwarded: 0,
+        tierUp: false,
+        engagement,
+      };
+    }
+  }
+
+  const prevEvents = await getEngagementEventsForActor(db, {
+    userId: resolvedUserId,
+    anonUid: cleanActorUid,
+  });
+  const prevProfile = computeEngagementProfile(prevEvents);
+
+  const nowIso = new Date().toISOString();
+  const metaJson = meta && typeof meta === 'object' ? JSON.stringify(meta) : null;
+  await db
+    .prepare(
+      `INSERT INTO engagement_events (actor_uid, user_id, event_key, event_type, xp, meta_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      cleanActorUid,
+      resolvedUserId,
+      eventKey,
+      String(eventType || def.eventType).slice(0, 48),
+      def.xp,
+      metaJson,
+      nowIso
+    )
+    .run();
+
+  const nextEvents = await getEngagementEventsForActor(db, {
+    userId: resolvedUserId,
+    anonUid: cleanActorUid,
+  });
+  const nextProfilePrelim = computeEngagementProfile(nextEvents);
+  const tierUp = nextProfilePrelim.tier.level > prevProfile.tier.level;
+
+  if (resolvedUserId) {
+    await db
+      .prepare(`UPDATE auth_users SET xp = ?, tier_level = ?, updated_at = ? WHERE id = ?`)
+      .bind(nextProfilePrelim.xp, nextProfilePrelim.tier.level, nowIso, resolvedUserId)
+      .run();
+  }
+
+  if (tierUp && !skipTierUpNotif) {
+    await createNotification(db, {
+      recipientUid: cleanActorUid,
+      userId: resolvedUserId,
+      kind: 'tier_up',
+      title: `Tier Up: Level ${nextProfilePrelim.tier.level} ${nextProfilePrelim.tier.name}!`,
+      body: `You unlocked ${nextProfilePrelim.tier.name} (Tier ${nextProfilePrelim.tier.level}) with ${nextProfilePrelim.xp} XP.`,
+      deepLink: '/?drawer=profile',
+      relatedId: `tier_${nextProfilePrelim.tier.level}`,
+      xpAwarded: 0,
+    });
+  }
+
+  const freshAuthUser = resolvedUserId
+    ? await db.prepare(`SELECT * FROM auth_users WHERE id = ? LIMIT 1`).bind(resolvedUserId).first()
+    : null;
+  const engagement = await getEngagementProfileForActor(db, {
+    authUser: freshAuthUser,
+    anonUid: cleanActorUid,
+  });
+
+  return {
+    recorded: true,
+    deduplicated: false,
+    xpAwarded: def.xp,
+    tierUp,
+    engagement,
+  };
+}
+
+const ACTED_ON_FEEDBACK_STATUSES = new Set([
+  'resolved',
+  'fixed',
+  'shipped',
+  'approved',
+  'acted_on',
+]);
+
+async function maybeNotifyFeedbackActedOn(db, feedbackItem, nextStatus, note = '') {
+  if (!feedbackItem || !ACTED_ON_FEEDBACK_STATUSES.has(String(nextStatus || '').toLowerCase())) {
+    return null;
+  }
+  await ensureAuthEngagementTables(db);
+  const existingNotif = await db
+    .prepare(
+      `SELECT id FROM notifications WHERE kind = 'feedback_acted_on' AND related_id = ? LIMIT 1`
+    )
+    .bind(feedbackItem.id)
+    .first();
+  if (existingNotif?.id) return null;
+
+  const recipientUid =
+    feedbackItem.anonUserId && feedbackItem.anonUserId !== 'anon_unknown'
+      ? feedbackItem.anonUserId
+      : null;
+  const userId = feedbackItem.userId || null;
+  if (!recipientUid && !userId) return null;
+
+  await recordEngagementEvent(db, {
+    actorUid: recipientUid || `user_${userId}`,
+    userId,
+    eventKey: 'feedback_acted_on',
+    meta: { feedbackId: feedbackItem.id, status: nextStatus },
+  });
+
+  const ctx = feedbackItem.context || {};
+  const deepLink = ctx.bookId
+    ? `/?book=${encodeURIComponent(ctx.bookId)}${ctx.chapter ? `&chapter=${ctx.chapter}` : ''}${ctx.verse ? `&verse=${ctx.verse}` : ''}`
+    : `/?feedback=${encodeURIComponent(feedbackItem.id)}`;
+  const verb = nextStatus === 'approved' ? 'approved for release' : 'fixed & shipped';
+  const cleanNote = String(note || '').trim();
+  const label = feedbackItem.title || feedbackItem.summary || 'Your product feedback';
+
+  return createNotification(db, {
+    recipientUid,
+    userId,
+    kind: 'feedback_acted_on',
+    title: 'Your product feedback was acted on!',
+    body: `${label} was ${verb}${cleanNote ? ` — ${cleanNote.slice(0, 140)}` : '.'} +100 XP Co-Creator credit!`,
+    deepLink,
+    relatedId: feedbackItem.id,
+    xpAwarded: 100,
+  });
+}
+
+async function getOptInEngagementLeaderboard(db, { authUser = null, anonUid = null, limit = 30 } = {}) {
+  await ensureAuthEngagementTables(db);
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 30));
+
+  const [authRowsRes, guestRowsRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT * FROM auth_users
+         WHERE show_on_leaderboard = 1
+         ORDER BY xp DESC, updated_at ASC
+         LIMIT ?`
+      )
+      .bind(safeLimit)
+      .all(),
+    db
+      .prepare(
+        `SELECT * FROM contributors
+         WHERE show_on_leaderboard = 1 AND (user_id IS NULL OR user_id = '')
+         ORDER BY MAX(xp, COALESCE((SELECT SUM(e.xp) FROM engagement_events e WHERE e.actor_uid = contributors.voter_uid), 0)) DESC, updated_at ASC
+         LIMIT ?`
+      )
+      .bind(safeLimit)
+      .all(),
+  ]);
+
+  const rawCandidates = [];
+
+  for (const u of authRowsRes?.results || []) {
+    const events = await getEngagementEventsForActor(db, { userId: u.id });
+    const prof = computeEngagementProfile(events, { authUser: u });
+    const effectiveXp = Math.max(prof.xp, Number(u.xp || 0));
+    rawCandidates.push({
+      id: u.id,
+      displayName: sanitizeDisplayName(u.display_name || '') || 'Scripture Scholar',
+      avatarUrl: u.avatar_url || null,
+      xp: effectiveXp,
+      tier: prof.tier,
+      acceptedMappings: prof.counts.acceptedMappings,
+      feedbackActedOn: prof.counts.feedbackActedOn,
+      validations: prof.counts.validations,
+      updatedAt: u.updated_at || '',
+    });
+  }
+
+  for (const c of guestRowsRes?.results || []) {
+    const events = await getEngagementEventsForActor(db, { anonUid: c.voter_uid });
+    const prof = computeEngagementProfile(events, { contributor: c });
+    const effectiveXp = Math.max(prof.xp, Number(c.xp || 0));
+    rawCandidates.push({
+      id: `guest_${c.voter_uid}`,
+      displayName: sanitizeDisplayName(c.display_name || '') || fallbackContributorName(c.voter_uid),
+      avatarUrl: null,
+      xp: effectiveXp,
+      tier: prof.tier,
+      acceptedMappings: prof.counts.acceptedMappings,
+      feedbackActedOn: prof.counts.feedbackActedOn,
+      validations: Math.max(prof.counts.validations, Number(c.verifications_count || 0)),
+      updatedAt: c.updated_at ? new Date(Number(c.updated_at)).toISOString() : '',
+    });
+  }
+
+  rawCandidates.sort((a, b) => b.xp - a.xp || (a.updatedAt < b.updatedAt ? -1 : 1));
+  const entries = rawCandidates.slice(0, safeLimit).map((entry, idx) => ({
+    rank: idx + 1,
+    id: entry.id,
+    displayName: entry.displayName,
+    avatarUrl: entry.avatarUrl,
+    xp: entry.xp,
+    tier: entry.tier,
+    acceptedMappings: entry.acceptedMappings,
+    feedbackActedOn: entry.feedbackActedOn,
+    validations: entry.validations,
+  }));
+
+  let self = null;
+  if (authUser || anonUid) {
+    const selfProf = await getEngagementProfileForActor(db, { authUser, anonUid });
+    self = {
+      rank: selfProf.rank,
+      xp: selfProf.xp,
+      tier: selfProf.tier,
+      showOnLeaderboard: selfProf.showOnLeaderboard,
+      displayName: selfProf.displayName,
+      acceptedMappings: selfProf.counts.acceptedMappings,
+      feedbackActedOn: selfProf.counts.feedbackActedOn,
+      validations: selfProf.counts.validations,
+    };
+  }
+
+  return { entries, self };
+}
+
+async function sendMagicLinkEmail(env, { email, verifyUrl, displayName = null }) {
+  const apiKey = env.RESEND_API_KEY;
+  if (!apiKey) {
+    return { ok: false, skipped: true, reason: 'RESEND_API_KEY not configured' };
+  }
+  const from = String(env.EMAIL_FROM || 'SOURCES Bible <onboarding@resend.dev>').trim();
+  const greeting = displayName ? `Hello ${displayName},` : 'Hello,';
+  const html = `<!doctype html>
+<html>
+<body style="margin:0;padding:24px 12px;background:#0d111a;color:#f4efe4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <div style="max-width:520px;margin:0 auto;background:#141a27;border:1px solid #2b3347;border-radius:14px;padding:28px;">
+    <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#e5b95c;font-weight:700;">SOURCES BIBLE · SIGN-IN LINK</div>
+    <h1 style="margin:10px 0 12px;font-size:21px;color:#ffffff;">Sign in to SOURCES Bible</h1>
+    <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#d6d3cb;">${greeting} Click the button below to save your progress, unlock notifications when your mapping fixes or feedback are acted on, and sync your 5-tier scholar journey.</p>
+    <p style="margin:22px 0;">
+      <a href="${verifyUrl}" style="display:inline-block;padding:12px 22px;background:#e5b95c;color:#0d111a;font-weight:700;font-size:14px;text-decoration:none;border-radius:9px;">Sign In to SOURCES Bible &rarr;</a>
+    </p>
+    <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;">This link expires in 20 minutes and can only be used once. Putting your name on the public leaderboard is always optional.</p>
+  </div>
+</body>
+</html>`;
+  const text = `${greeting}\n\nSign in to SOURCES Bible with this 1-time link (expires in 20 minutes):\n${verifyUrl}\n\nPutting your name on the public leaderboard is always optional.`;
+
+  const endpoint = String(env.RESEND_API_BASE || 'https://api.resend.com').replace(/\/$/, '') + '/emails';
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [email],
+      subject: 'Sign in to SOURCES Bible',
+      html,
+      text,
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    return { ok: false, status: res.status, reason: errText.slice(0, 250) };
+  }
+  const data = await res.json().catch(() => null);
+  return { ok: true, id: data?.id || null };
+}
+
+function renderMagicVerifyErrorHtml(title, message) {
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>${title}</title></head>
+<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#0d111a;color:#f4efe4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <div style="max-width:440px;width:100%;background:#141a27;border:1px solid #2b3347;border-radius:14px;padding:28px;text-align:center;">
+    <h1 style="margin:0 0 10px;font-size:20px;color:#e5b95c;">${title}</h1>
+    <p style="margin:0;font-size:14px;line-height:1.6;color:#cbd5e1;">${message}</p>
+  </div>
+</body>
+</html>`;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const cors = getCorsHeaders(request, env);
@@ -3513,8 +4623,756 @@ export default {
         return jsonResponse(request, env, 200, { ok: true, accepted });
       }
 
-      // POST /api/bbox-fix (interactive contributor bounding-box adjustment + Gemini Vision verification)
-      if (request.method === 'POST' && pathname === '/api/bbox-fix') {
+      // ======================================================================
+      // Optional OAuth, Magic-Link, Engagement Ladder, Leaderboard & Notifications
+      // ======================================================================
+
+      // GET /api/auth/providers
+      if (request.method === 'GET' && pathname === '/api/auth/providers') {
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          providers: {
+            google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+            github: Boolean(env.GITHUB_OAUTH_CLIENT_ID && env.GITHUB_OAUTH_CLIENT_SECRET),
+            magicLink: Boolean(env.RESEND_API_KEY),
+          },
+          nativeCallbackScheme: 'sourcesbible://auth/callback',
+          authOptional: true,
+        });
+      }
+
+      // GET /api/auth/start/:provider?redirect=...&anonUid=...&platform=web|native
+      const authStartMatch = pathname.match(/^\/api\/auth\/start\/([^/]+)$/);
+      if (request.method === 'GET' && authStartMatch) {
+        const provider = decodeURIComponent(authStartMatch[1]).trim().toLowerCase();
+        if (provider !== 'google' && provider !== 'github') {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'unsupported_provider',
+            provider,
+            message: `Unsupported OAuth provider "${provider}"`,
+          });
+        }
+
+        const rawRedirect =
+          url.searchParams.get('redirect') || 'https://sources-bible.pages.dev/';
+        if (!isAllowedRedirectUrl(rawRedirect)) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'invalid_redirect',
+            message: 'Redirect URL is not in the allowlist',
+          });
+        }
+
+        const isGoogle = provider === 'google';
+        const clientId = isGoogle ? env.GOOGLE_CLIENT_ID : env.GITHUB_OAUTH_CLIENT_ID;
+        const clientSecret = isGoogle
+          ? env.GOOGLE_CLIENT_SECRET
+          : env.GITHUB_OAUTH_CLIENT_SECRET;
+        if (!clientId || !clientSecret) {
+          return jsonResponse(request, env, 503, {
+            ok: false,
+            error: 'provider_not_configured',
+            provider,
+            message: `${isGoogle ? 'Google' : 'GitHub'} OAuth is not configured on this server`,
+          });
+        }
+
+        const anonUid = String(
+          url.searchParams.get('anonUid') || url.searchParams.get('anon_uid') || ''
+        )
+          .trim()
+          .slice(0, 128);
+        const platform = url.searchParams.get('platform') === 'native' ? 'native' : 'web';
+        const state = await signOAuthState(env, {
+          provider,
+          redirect: rawRedirect,
+          anonUid: anonUid || null,
+          platform,
+          nonce: randomHex(8),
+          ts: Date.now(),
+        });
+
+        const callbackUri = `${baseUrl}/api/auth/callback/${provider}`;
+        let authUrl;
+        if (isGoogle) {
+          const gUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+          gUrl.searchParams.set('client_id', clientId);
+          gUrl.searchParams.set('redirect_uri', callbackUri);
+          gUrl.searchParams.set('response_type', 'code');
+          gUrl.searchParams.set('scope', 'openid email profile');
+          gUrl.searchParams.set('state', state);
+          gUrl.searchParams.set('access_type', 'online');
+          gUrl.searchParams.set('prompt', 'select_account');
+          authUrl = gUrl.toString();
+        } else {
+          const ghUrl = new URL('https://github.com/login/oauth/authorize');
+          ghUrl.searchParams.set('client_id', clientId);
+          ghUrl.searchParams.set('redirect_uri', callbackUri);
+          ghUrl.searchParams.set('scope', 'read:user user:email');
+          ghUrl.searchParams.set('state', state);
+          authUrl = ghUrl.toString();
+        }
+
+        return Response.redirect(authUrl, 302);
+      }
+
+      // GET /api/auth/callback/:provider
+      const authCallbackMatch = pathname.match(/^\/api\/auth\/callback\/([^/]+)$/);
+      if (request.method === 'GET' && authCallbackMatch) {
+        const provider = decodeURIComponent(authCallbackMatch[1]).trim().toLowerCase();
+        if (provider !== 'google' && provider !== 'github') {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'unsupported_provider',
+            provider,
+          });
+        }
+
+        const stateStr = url.searchParams.get('state') || '';
+        const verifiedState = await verifyOAuthState(env, stateStr, provider);
+        if (!verifiedState || !isAllowedRedirectUrl(verifiedState.redirect)) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'invalid_or_expired_state',
+            message: 'OAuth state is invalid, tampered, or expired',
+          });
+        }
+
+        const oauthError = url.searchParams.get('error');
+        if (oauthError) {
+          const errRedirect = new URL(verifiedState.redirect);
+          errRedirect.searchParams.set('auth_error', oauthError);
+          return Response.redirect(errRedirect.toString(), 302);
+        }
+
+        const code = url.searchParams.get('code') || '';
+        if (!code) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'missing_code',
+            message: 'Missing authorization code',
+          });
+        }
+
+        const isGoogle = provider === 'google';
+        const clientId = isGoogle ? env.GOOGLE_CLIENT_ID : env.GITHUB_OAUTH_CLIENT_ID;
+        const clientSecret = isGoogle
+          ? env.GOOGLE_CLIENT_SECRET
+          : env.GITHUB_OAUTH_CLIENT_SECRET;
+        if (!clientId || !clientSecret) {
+          return jsonResponse(request, env, 503, {
+            ok: false,
+            error: 'provider_not_configured',
+            provider,
+          });
+        }
+
+        const callbackUri = `${baseUrl}/api/auth/callback/${provider}`;
+        let providerSub = null;
+        let email = null;
+        let displayName = null;
+        let avatarUrl = null;
+
+        if (isGoogle) {
+          const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              code,
+              client_id: clientId,
+              client_secret: clientSecret,
+              redirect_uri: callbackUri,
+              grant_type: 'authorization_code',
+            }).toString(),
+          });
+          if (!tokenRes.ok) {
+            return jsonResponse(request, env, 502, {
+              ok: false,
+              error: 'oauth_token_exchange_failed',
+              provider,
+            });
+          }
+          const tokenJson = await tokenRes.json();
+          if (!tokenJson?.access_token) {
+            return jsonResponse(request, env, 502, {
+              ok: false,
+              error: 'oauth_missing_access_token',
+              provider,
+            });
+          }
+          const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+          });
+          if (!userRes.ok) {
+            return jsonResponse(request, env, 502, {
+              ok: false,
+              error: 'oauth_userinfo_failed',
+              provider,
+            });
+          }
+          const profile = await userRes.json();
+          providerSub = profile?.sub ? String(profile.sub) : null;
+          email = profile?.email || null;
+          displayName = profile?.name || (email ? email.split('@')[0] : null);
+          avatarUrl = profile?.picture || null;
+        } else {
+          const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              client_id: clientId,
+              client_secret: clientSecret,
+              code,
+              redirect_uri: callbackUri,
+            }),
+          });
+          if (!tokenRes.ok) {
+            return jsonResponse(request, env, 502, {
+              ok: false,
+              error: 'oauth_token_exchange_failed',
+              provider,
+            });
+          }
+          const tokenJson = await tokenRes.json();
+          if (!tokenJson?.access_token) {
+            return jsonResponse(request, env, 502, {
+              ok: false,
+              error: 'oauth_missing_access_token',
+              provider,
+            });
+          }
+          const userRes = await fetch('https://api.github.com/user', {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              Authorization: `Bearer ${tokenJson.access_token}`,
+              'User-Agent': 'sources-bible-ops-cf',
+            },
+          });
+          if (!userRes.ok) {
+            return jsonResponse(request, env, 502, {
+              ok: false,
+              error: 'oauth_userinfo_failed',
+              provider,
+            });
+          }
+          const profile = await userRes.json();
+          providerSub = profile?.id !== undefined && profile?.id !== null ? String(profile.id) : null;
+          email = profile?.email || null;
+          displayName = profile?.name || profile?.login || null;
+          avatarUrl = profile?.avatar_url || null;
+
+          if (!email) {
+            const emailsRes = await fetch('https://api.github.com/user/emails', {
+              headers: {
+                Accept: 'application/vnd.github+json',
+                Authorization: `Bearer ${tokenJson.access_token}`,
+                'User-Agent': 'sources-bible-ops-cf',
+              },
+            }).catch(() => null);
+            if (emailsRes && emailsRes.ok) {
+              const emailList = await emailsRes.json().catch(() => []);
+              if (Array.isArray(emailList) && emailList.length > 0) {
+                const preferred =
+                  emailList.find((e) => e.primary && e.verified) ||
+                  emailList.find((e) => e.verified) ||
+                  emailList[0];
+                email = preferred?.email || null;
+              }
+            }
+          }
+        }
+
+        if (!providerSub) {
+          return jsonResponse(request, env, 502, {
+            ok: false,
+            error: 'oauth_missing_subject',
+            provider,
+          });
+        }
+
+        const userRow = await upsertAuthUser(db, {
+          provider,
+          providerSub,
+          email,
+          displayName,
+          avatarUrl,
+        });
+
+        if (verifiedState.anonUid) {
+          await mergeAnonUidToUser(db, verifiedState.anonUid, userRow.id);
+        }
+
+        const session = await createAuthSession(db, userRow.id);
+        const targetRedirect = appendAuthTokenToRedirect(
+          verifiedState.redirect,
+          session.rawToken
+        );
+        return Response.redirect(targetRedirect, 302);
+      }
+
+      // POST /api/auth/magic-link
+      if (request.method === 'POST' && pathname === '/api/auth/magic-link') {
+        const body = await readJsonLimited(request, 32 * 1024);
+        const rawEmail = String(body?.email || '').trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) || rawEmail.length > 256) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'invalid_email',
+            message: 'Please provide a valid email address',
+          });
+        }
+        const redirectUrl = String(
+          body?.redirectUrl || body?.redirect || 'https://sources-bible.pages.dev/'
+        ).trim();
+        if (!isAllowedRedirectUrl(redirectUrl)) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'invalid_redirect',
+            message: 'Redirect URL is not in the allowlist',
+          });
+        }
+        if (!env.RESEND_API_KEY) {
+          return jsonResponse(request, env, 503, {
+            ok: false,
+            error: 'magic_link_not_configured',
+            message: 'Email sign-in is not configured on this server',
+          });
+        }
+
+        await ensureAuthEngagementTables(db);
+        const rawToken = `ml_${randomHex(24)}`;
+        const tokenHash = await sha256Hex(rawToken);
+        const now = Date.now();
+        const createdAt = new Date(now).toISOString();
+        const expiresAt = new Date(now + 20 * 60 * 1000).toISOString();
+        const displayName = body?.displayName
+          ? sanitizeDisplayName(String(body.displayName)).slice(0, 64) || null
+          : null;
+        const anonUid = body?.anonUid || body?.anonUserId
+          ? String(body.anonUid || body.anonUserId).trim().slice(0, 128) || null
+          : null;
+
+        await db
+          .prepare(
+            `INSERT INTO magic_login_tokens (
+              token_hash, email, display_name, redirect_url, anon_uid, expires_at, used_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
+          )
+          .bind(tokenHash, rawEmail, displayName, redirectUrl, anonUid, expiresAt, createdAt)
+          .run();
+
+        const verifyUrl = `${baseUrl}/api/auth/magic-verify?token=${encodeURIComponent(rawToken)}`;
+        const mailRes = await sendMagicLinkEmail(env, {
+          email: rawEmail,
+          verifyUrl,
+          displayName,
+        });
+        if (!mailRes.ok) {
+          return jsonResponse(request, env, 502, {
+            ok: false,
+            error: 'email_send_failed',
+            message: mailRes.reason || 'Failed to send sign-in link',
+          });
+        }
+
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          sent: true,
+          email: rawEmail,
+        });
+      }
+
+      // GET /api/auth/magic-verify?token=...
+      if (request.method === 'GET' && pathname === '/api/auth/magic-verify') {
+        const rawToken = String(url.searchParams.get('token') || '').trim();
+        if (!rawToken) {
+          return new Response(
+            renderMagicVerifyErrorHtml('Missing Sign-In Token', 'This sign-in link is incomplete.'),
+            { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+        await ensureAuthEngagementTables(db);
+        const tokenHash = await sha256Hex(rawToken);
+        const row = await db
+          .prepare(`SELECT * FROM magic_login_tokens WHERE token_hash = ? LIMIT 1`)
+          .bind(tokenHash)
+          .first();
+
+        if (!row || row.used_at || Date.parse(row.expires_at) <= Date.now()) {
+          return new Response(
+            renderMagicVerifyErrorHtml(
+              'Sign-In Link Expired or Used',
+              'This magic sign-in link has expired or has already been used. Please request a fresh link from SOURCES Bible.'
+            ),
+            { status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        await db
+          .prepare(`UPDATE magic_login_tokens SET used_at = ? WHERE token_hash = ?`)
+          .bind(nowIso, tokenHash)
+          .run();
+
+        const userRow = await upsertAuthUser(db, {
+          provider: 'email',
+          providerSub: row.email,
+          email: row.email,
+          displayName: row.display_name || row.email.split('@')[0],
+          avatarUrl: null,
+        });
+
+        if (row.anon_uid) {
+          await mergeAnonUidToUser(db, row.anon_uid, userRow.id);
+        }
+
+        const session = await createAuthSession(db, userRow.id);
+        const redirectBase = isAllowedRedirectUrl(row.redirect_url)
+          ? row.redirect_url
+          : 'https://sources-bible.pages.dev/';
+        return Response.redirect(appendAuthTokenToRedirect(redirectBase, session.rawToken), 302);
+      }
+
+      // GET /api/auth/me?anonUid=...
+      if (request.method === 'GET' && pathname === '/api/auth/me') {
+        await ensureAuthEngagementTables(db);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          url.searchParams.get('anonUid') ||
+            url.searchParams.get('anon_uid') ||
+            url.searchParams.get('voterUid') ||
+            ''
+        )
+          .trim()
+          .slice(0, 128);
+        const engagement = await getEngagementProfileForActor(db, {
+          authUser,
+          anonUid: anonUid || null,
+        });
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          authenticated: Boolean(authUser),
+          user: hydrateAuthUser(authUser),
+          engagement,
+        });
+      }
+
+      // POST /api/auth/logout
+      if (request.method === 'POST' && pathname === '/api/auth/logout') {
+        await ensureAuthEngagementTables(db);
+        const rawToken = extractBearerToken(request);
+        if (rawToken) {
+          const tokenHash = await sha256Hex(rawToken);
+          await db.prepare(`DELETE FROM auth_sessions WHERE token_hash = ?`).bind(tokenHash).run();
+        }
+        return jsonResponse(request, env, 200, { ok: true, loggedOut: true });
+      }
+
+      // PATCH /api/auth/profile
+      if (request.method === 'PATCH' && pathname === '/api/auth/profile') {
+        await ensureAuthEngagementTables(db);
+        const body = await readJsonLimited(request, 32 * 1024);
+        let authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          body?.anonUid || body?.anon_uid || body?.voterUid || body?.anonUserId || ''
+        )
+          .trim()
+          .slice(0, 128);
+
+        if (!authUser && !anonUid) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'Authentication token or anonUid is required',
+          });
+        }
+
+        let nextDisplayName = undefined;
+        if (body?.displayName !== undefined) {
+          if (body.displayName === null || body.displayName === '') {
+            nextDisplayName = null;
+          } else {
+            const cleaned = sanitizeDisplayName(String(body.displayName)).slice(0, 32).trim();
+            if (cleaned.length < 2) {
+              return jsonResponse(request, env, 400, {
+                ok: false,
+                error: 'displayName must be 2 to 32 characters',
+              });
+            }
+            nextDisplayName = cleaned;
+          }
+        }
+
+        const hasShowToggle = body?.showOnLeaderboard !== undefined;
+        const nextShowInt = hasShowToggle ? (body.showOnLeaderboard ? 1 : 0) : undefined;
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+
+        if (authUser) {
+          const finalName =
+            nextDisplayName !== undefined ? nextDisplayName : authUser.display_name || null;
+          const finalShow =
+            nextShowInt !== undefined ? nextShowInt : Number(authUser.show_on_leaderboard || 0);
+          await db
+            .prepare(
+              `UPDATE auth_users SET display_name = ?, show_on_leaderboard = ?, updated_at = ? WHERE id = ?`
+            )
+            .bind(finalName, finalShow, nowIso, authUser.id)
+            .run();
+          authUser = await db
+            .prepare(`SELECT * FROM auth_users WHERE id = ? LIMIT 1`)
+            .bind(authUser.id)
+            .first();
+
+          if (anonUid) {
+            await db
+              .prepare(
+                `UPDATE contributors
+                 SET display_name = COALESCE(?, display_name),
+                     show_on_leaderboard = ?,
+                     user_id = ?,
+                     updated_at = ?
+                 WHERE voter_uid = ?`
+              )
+              .bind(finalName, finalShow, authUser.id, nowMs, anonUid)
+              .run();
+          } else {
+            await db
+              .prepare(
+                `UPDATE contributors
+                 SET display_name = COALESCE(?, display_name),
+                     show_on_leaderboard = ?,
+                     updated_at = ?
+                 WHERE user_id = ?`
+              )
+              .bind(finalName, finalShow, nowMs, authUser.id)
+              .run();
+          }
+        } else if (anonUid) {
+          const existingContrib = await db
+            .prepare(`SELECT * FROM contributors WHERE voter_uid = ? LIMIT 1`)
+            .bind(anonUid)
+            .first();
+          const finalName =
+            nextDisplayName !== undefined
+              ? nextDisplayName || fallbackContributorName(anonUid)
+              : existingContrib?.display_name || fallbackContributorName(anonUid);
+          const finalShow =
+            nextShowInt !== undefined
+              ? nextShowInt
+              : Number(existingContrib?.show_on_leaderboard || 0);
+          await db
+            .prepare(
+              `INSERT INTO contributors (
+                voter_uid, display_name, verifications_count, proposals_count, confirmations_count,
+                xp, show_on_leaderboard, user_id, last_campaign, updated_at, created_at
+              ) VALUES (?, ?, 0, 0, 0, 0, ?, NULL, NULL, ?, ?)
+              ON CONFLICT(voter_uid) DO UPDATE SET
+                display_name = excluded.display_name,
+                show_on_leaderboard = excluded.show_on_leaderboard,
+                updated_at = excluded.updated_at`
+            )
+            .bind(anonUid, finalName, finalShow, nowMs, nowMs)
+            .run();
+        }
+
+        const engagement = await getEngagementProfileForActor(db, {
+          authUser,
+          anonUid: anonUid || null,
+        });
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          authenticated: Boolean(authUser),
+          user: hydrateAuthUser(authUser),
+          engagement,
+        });
+      }
+
+      // POST /api/engagement/event
+      if (request.method === 'POST' && pathname === '/api/engagement/event') {
+        await ensureAuthEngagementTables(db);
+        const body = await readJsonLimited(request, 64 * 1024);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          body?.anonUid || body?.anon_uid || body?.voterUid || body?.anonUserId || ''
+        )
+          .trim()
+          .slice(0, 128);
+        const eventKey = String(body?.eventKey || body?.event_key || '').trim();
+        if (!eventKey) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'eventKey is required',
+          });
+        }
+        if (!authUser && !anonUid) {
+          return jsonResponse(request, env, 400, {
+            ok: false,
+            error: 'anonUid or authenticated session is required',
+          });
+        }
+
+        const result = await recordEngagementEvent(db, {
+          actorUid: anonUid || null,
+          userId: authUser?.id || null,
+          eventKey,
+          eventType: body?.eventType ? String(body.eventType) : null,
+          meta: body?.meta && typeof body.meta === 'object' ? body.meta : null,
+        });
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          ...result,
+        });
+      }
+
+      // GET /api/engagement/me?anonUid=...
+      if (request.method === 'GET' && pathname === '/api/engagement/me') {
+        await ensureAuthEngagementTables(db);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          url.searchParams.get('anonUid') ||
+            url.searchParams.get('anon_uid') ||
+            url.searchParams.get('voterUid') ||
+            ''
+        )
+          .trim()
+          .slice(0, 128);
+        const engagement = await getEngagementProfileForActor(db, {
+          authUser,
+          anonUid: anonUid || null,
+        });
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          authenticated: Boolean(authUser),
+          user: hydrateAuthUser(authUser),
+          engagement,
+        });
+      }
+
+      // GET /api/engagement/leaderboard?anonUid=...&limit=30
+      if (request.method === 'GET' && pathname === '/api/engagement/leaderboard') {
+        await ensureAuthEngagementTables(db);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          url.searchParams.get('anonUid') ||
+            url.searchParams.get('anon_uid') ||
+            url.searchParams.get('voterUid') ||
+            ''
+        )
+          .trim()
+          .slice(0, 128);
+        const limit = Number.parseInt(String(url.searchParams.get('limit') || '30'), 10) || 30;
+        const leaderboard = await getOptInEngagementLeaderboard(db, {
+          authUser,
+          anonUid: anonUid || null,
+          limit,
+        });
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          ...leaderboard,
+        });
+      }
+
+      // GET /api/notifications?anonUid=...&limit=40
+      if (request.method === 'GET' && pathname === '/api/notifications') {
+        await ensureAuthEngagementTables(db);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          url.searchParams.get('anonUid') ||
+            url.searchParams.get('anon_uid') ||
+            url.searchParams.get('voterUid') ||
+            ''
+        )
+          .trim()
+          .slice(0, 128);
+        const limit = Number.parseInt(String(url.searchParams.get('limit') || '40'), 10) || 40;
+        const data = await getNotificationsForActor(db, {
+          userId: authUser?.id || null,
+          anonUid: anonUid || null,
+          limit,
+        });
+        return jsonResponse(request, env, 200, {
+          ok: true,
+          ...data,
+        });
+      }
+
+      // POST /api/notifications/read
+      if (request.method === 'POST' && pathname === '/api/notifications/read') {
+        await ensureAuthEngagementTables(db);
+        const body = await readJsonLimited(request, 32 * 1024);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          body?.anonUid || body?.anon_uid || body?.voterUid || body?.anonUserId || ''
+        )
+          .trim()
+          .slice(0, 128);
+        const id = String(body?.id || '').trim();
+        if (!id) {
+          return jsonResponse(request, env, 400, { ok: false, error: 'id is required' });
+        }
+        if (authUser?.id && anonUid) {
+          await db
+            .prepare(
+              `UPDATE notifications SET is_read = 1
+               WHERE id = ? AND (user_id = ? OR recipient_uid = ?)`
+            )
+            .bind(id, authUser.id, anonUid)
+            .run();
+        } else if (authUser?.id) {
+          await db
+            .prepare(`UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?`)
+            .bind(id, authUser.id)
+            .run();
+        } else if (anonUid) {
+          await db
+            .prepare(`UPDATE notifications SET is_read = 1 WHERE id = ? AND recipient_uid = ?`)
+            .bind(id, anonUid)
+            .run();
+        }
+        const unreadCount = await getUnreadNotificationCount(db, {
+          userId: authUser?.id || null,
+          anonUid: anonUid || null,
+        });
+        return jsonResponse(request, env, 200, { ok: true, unreadCount });
+      }
+
+      // POST /api/notifications/read-all
+      if (request.method === 'POST' && pathname === '/api/notifications/read-all') {
+        await ensureAuthEngagementTables(db);
+        const body = await readJsonLimited(request, 32 * 1024);
+        const authUser = await resolveAuthUser(db, request);
+        const anonUid = String(
+          body?.anonUid || body?.anon_uid || body?.voterUid || body?.anonUserId || ''
+        )
+          .trim()
+          .slice(0, 128);
+        if (authUser?.id && anonUid) {
+          await db
+            .prepare(
+              `UPDATE notifications SET is_read = 1 WHERE user_id = ? OR recipient_uid = ?`
+            )
+            .bind(authUser.id, anonUid)
+            .run();
+        } else if (authUser?.id) {
+          await db
+            .prepare(`UPDATE notifications SET is_read = 1 WHERE user_id = ?`)
+            .bind(authUser.id)
+            .run();
+        } else if (anonUid) {
+          await db
+            .prepare(`UPDATE notifications SET is_read = 1 WHERE recipient_uid = ?`)
+            .bind(anonUid)
+            .run();
+        }
+        return jsonResponse(request, env, 200, { ok: true, unreadCount: 0 });
+      }
+
+      // POST /api/bbox-fix (or /api/bbox-fixes)
+      if (request.method === 'POST' && (pathname === '/api/bbox-fix' || pathname === '/api/bbox-fixes')) {
         const payload = await readJsonLimited(request, 2 * 1024 * 1024);
         if (
           !payload?.bookId ||
@@ -3528,6 +5386,13 @@ export default {
           });
         }
         await ensureBboxFixesTable(db);
+        await ensureAuthEngagementTables(db);
+        const authUser = await resolveAuthUser(db, request);
+        const reporterUid = String(
+          payload.anonUid || payload.anonUserId || payload.voterUid || ''
+        )
+          .trim()
+          .slice(0, 128) || null;
         const id = `bbox_${Date.now()}_${randomHex(4)}`;
         const now = Date.now();
         const parsedImg = payload.annotatedCropDataUrl
@@ -3539,8 +5404,8 @@ export default {
               id, book_id, book_name, chapter, verse, manuscript_id, manuscript_name,
               folio, col_num, word_idx, ancient_letters, original_word, gloss,
               old_box_pct_json, new_box_pct_json, old_box_px_json, new_box_px_json,
-              reporter_email, share_url, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verifying', ?, ?)`
+              reporter_email, reporter_uid, user_id, share_url, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verifying', ?, ?)`
           )
           .bind(
             id,
@@ -3561,11 +5426,22 @@ export default {
             JSON.stringify(payload.oldBoxPx || payload.newBoxPx),
             JSON.stringify(payload.newBoxPx),
             payload.reporterEmail ? String(payload.reporterEmail).trim().slice(0, 180) : null,
+            reporterUid,
+            authUser?.id || null,
             payload.shareUrl ? String(payload.shareUrl).trim().slice(0, 500) : null,
             now,
             now
           )
           .run();
+
+        if (reporterUid || authUser?.id) {
+          await recordEngagementEvent(db, {
+            actorUid: reporterUid,
+            userId: authUser?.id || null,
+            eventKey: 'propose_mapping_fix',
+            meta: { bboxFixId: id, bookId: payload.bookId, chapter: payload.chapter, verse: payload.verse },
+          }).catch(() => null);
+        }
 
         const item = await getBboxFixById(db, id);
         const verifyPromise = runBboxVerificationPipeline(
@@ -3584,8 +5460,8 @@ export default {
         return jsonResponse(request, env, 202, { ok: true, item });
       }
 
-      // GET /api/bbox-fix/:id
-      const bboxStatusMatch = pathname.match(/^\/api\/bbox-fix\/([^/]+)$/);
+      // GET /api/bbox-fix/:id (or /api/bbox-fixes/:id)
+      const bboxStatusMatch = pathname.match(/^\/api\/bbox-fix(?:es)?\/([^/]+)$/);
       if (request.method === 'GET' && bboxStatusMatch) {
         const id = decodeURIComponent(bboxStatusMatch[1]);
         const item = await getBboxFixById(db, id);
@@ -3598,6 +5474,8 @@ export default {
       // POST /api/feedback
       if (request.method === 'POST' && pathname === '/api/feedback') {
         const payload = await readJsonLimited(request, MAX_FEEDBACK_BYTES);
+        await ensureAuthEngagementTables(db);
+        const authUser = await resolveAuthUser(db, request);
         const id = `fb_${Date.now()}_${randomHex(4)}`;
         let screenshotFile = null;
         let screenshotBase64 = null;
@@ -3633,18 +5511,20 @@ export default {
 
         const context =
           payload.context && typeof payload.context === 'object' ? payload.context : {};
+        const anonUserId = String(payload.anonUserId || payload.anonUid || 'anon_unknown').slice(0, 128);
         const now = Date.now();
         await db
           .prepare(
             `INSERT INTO feedback (
-              id, app, anon_user_id, session_id, text, transcript, category,
+              id, app, anon_user_id, user_id, session_id, text, transcript, category,
               screenshot_file, audio_file, audio_mime, context_json, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .bind(
             id,
             normalizeApp(payload.app),
-            String(payload.anonUserId || 'anon_unknown').slice(0, 128),
+            anonUserId,
+            authUser?.id || null,
             String(payload.sessionId || '').slice(0, 128),
             String(payload.text || ''),
             String(payload.transcript || ''),
@@ -3658,6 +5538,15 @@ export default {
             now
           )
           .run();
+
+        if ((anonUserId && anonUserId !== 'anon_unknown') || authUser?.id) {
+          await recordEngagementEvent(db, {
+            actorUid: anonUserId !== 'anon_unknown' ? anonUserId : null,
+            userId: authUser?.id || null,
+            eventKey: 'submit_feedback',
+            meta: { feedbackId: id, category: payload.category || 'UI' },
+          }).catch(() => null);
+        }
 
         const initialItem = await getFeedbackById(db, id);
 
@@ -4941,6 +6830,55 @@ export default {
           .run();
 
         await invalidateValidationCaches(db, url.origin);
+
+        const authUser = await resolveAuthUser(db, request);
+        if (authUser?.id && voterUid && voterUid !== 'anon') {
+          await db
+            .prepare(
+              `UPDATE contributors SET user_id = COALESCE(user_id, ?) WHERE voter_uid = ?`
+            )
+            .bind(authUser.id, voterUid)
+            .run()
+            .catch(() => null);
+        }
+
+        if (!existingVote || (existingVote.verdict !== 'fix' && verdict === 'fix')) {
+          const eventKey = verdict === 'fix' ? 'propose_mapping_fix' : 'validate_word';
+          if (voterUid !== 'anon' || authUser?.id) {
+            await recordEngagementEvent(db, {
+              actorUid: voterUid !== 'anon' ? voterUid : null,
+              userId: authUser?.id || null,
+              eventKey,
+              meta: { wordKey, verdict, campaignSlug: effectiveCampaignSlug },
+            }).catch(() => null);
+          }
+        }
+
+        const originalProposerUid =
+          existingProposalByUid ||
+          (verdict === 'fix' && proposals.length >= 2 ? proposals[0]?.voter_uid : null);
+        if (promoted && originalProposerUid) {
+          const refLabel = `${row.book_name || row.book_id} ${row.chapter}:${row.verse}`;
+          const wordLabel = row.orig_word || wordKey;
+          const campPart = effectiveCampaignSlug
+            ? `&campaign=${encodeURIComponent(effectiveCampaignSlug)}`
+            : '';
+          const deepLink = `/?book=${encodeURIComponent(row.book_id)}&chapter=${row.chapter}&verse=${row.verse}&manuscript=${encodeURIComponent(row.manuscript_id)}${campPart}`;
+          await recordEngagementEvent(db, {
+            actorUid: originalProposerUid,
+            eventKey: 'mapping_accepted',
+            meta: { wordKey, campaignSlug: effectiveCampaignSlug },
+          }).catch(() => null);
+          await createNotification(db, {
+            recipientUid: originalProposerUid,
+            kind: 'mapping_accepted',
+            title: 'Your manuscript mapping fix was accepted!',
+            body: `2nd witness consensus confirmed your box fix for ${wordLabel} (${refLabel}). +50 XP earned!`,
+            deepLink,
+            relatedId: wordKey,
+            xpAwarded: 50,
+          }).catch(() => null);
+        }
         const [poolStats, contributor] = await Promise.all([
           getValidationPoolStats(db),
           getContributorProfile(db, voterUid),
@@ -5239,6 +7177,15 @@ export default {
 
         if (approvedCount > 0) {
           await invalidateValidationCaches(db, url.origin);
+          const authUser = await resolveAuthUser(db, request);
+          if (voterUid !== 'anon' || authUser?.id) {
+            await recordEngagementEvent(db, {
+              actorUid: voterUid !== 'anon' ? voterUid : null,
+              userId: authUser?.id || null,
+              eventKey: 'approve_clean_verse',
+              meta: { bookId, chapter, verse, manuscriptId, approvedCount },
+            }).catch(() => null);
+          }
         }
 
         const [updatedVerseRes, contributor] = await Promise.all([
@@ -6301,6 +8248,9 @@ export default {
         await invalidateDashboardStatsCache(db, url.origin);
 
         const updated = await getFeedbackById(db, id);
+        await maybeNotifyFeedbackActedOn(db, updated || existing, 'resolved', resolutionNote).catch(
+          (err) => console.warn(`[cf-resolve] notify failed for ${id}:`, err?.message || err)
+        );
 
         if (updated?.githubRepo && updated?.githubIssueNumber && env.GITHUB_TOKEN) {
           await closeGitHubIssue(
@@ -6337,6 +8287,60 @@ export default {
             reason: emailResult.reason || null,
           },
         });
+      }
+
+      // PATCH /api/feedback/:id (status update / triage approval -> triggers feedback_acted_on notification)
+      const feedbackPatchMatch = pathname.match(/^\/api\/feedback\/([^/]+)$/);
+      if (request.method === 'PATCH' && feedbackPatchMatch) {
+        const id = decodeURIComponent(feedbackPatchMatch[1]);
+        const existing = await getFeedbackById(db, id);
+        if (!existing) {
+          return jsonResponse(request, env, 404, { error: 'Feedback item not found' });
+        }
+        const body = await readJsonLimited(request, 64 * 1024);
+        const nextStatus = body?.status ? String(body.status).trim().toLowerCase() : null;
+        const allowedStatuses = new Set([
+          'triaging',
+          'queued_for_owner',
+          'auto_acted',
+          'approved',
+          'resolved',
+          'fixed',
+          'shipped',
+          'acted_on',
+          'dismissed',
+        ]);
+        if (nextStatus && !allowedStatuses.has(nextStatus)) {
+          return jsonResponse(request, env, 400, { error: 'Invalid feedback status' });
+        }
+        const ownerNote =
+          body?.ownerNote !== undefined
+            ? String(body.ownerNote || '').slice(0, 2000)
+            : body?.note !== undefined
+              ? String(body.note || '').slice(0, 2000)
+              : null;
+        const now = Date.now();
+        await db
+          .prepare(
+            `UPDATE feedback
+             SET status = COALESCE(?, status),
+                 owner_note = COALESCE(?, owner_note),
+                 decided_at = COALESCE(decided_at, ?),
+                 updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(nextStatus, ownerNote, now, now, id)
+          .run();
+        const updated = await getFeedbackById(db, id);
+        if (nextStatus) {
+          await maybeNotifyFeedbackActedOn(
+            db,
+            updated || existing,
+            nextStatus,
+            ownerNote || ''
+          ).catch((err) => console.warn(`[cf-feedback-patch] notify failed for ${id}:`, err?.message || err));
+        }
+        return jsonResponse(request, env, 200, { ok: true, item: updated });
       }
 
       // GET /api/box-flags?status=pending&manuscriptId=...&limit=100

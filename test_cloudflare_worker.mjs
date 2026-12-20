@@ -94,34 +94,108 @@ async function runTests() {
   globalThis.fetch = async (input, init = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     const bodyText = init.body ? String(init.body) : '';
-    const parsedBody = bodyText ? JSON.parse(bodyText) : null;
+    let parsedBody = null;
+    if (bodyText) {
+      try {
+        parsedBody = JSON.parse(bodyText);
+      } catch {
+        parsedBody = null;
+      }
+    }
+
+    if (url.includes('oauth2.googleapis.com/token')) {
+      const form = new URLSearchParams(bodyText);
+      const code = form.get('code');
+      if (code === 'bad_code') {
+        return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: `g_access_${code || '1'}`,
+          token_type: 'Bearer',
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('www.googleapis.com/oauth2/v3/userinfo')) {
+      return new Response(
+        JSON.stringify({
+          sub: 'google_sub_1001',
+          email: 'miriam@example.com',
+          name: 'Miriam S.',
+          picture: 'https://example.com/miriam.png',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('github.com/login/oauth/access_token')) {
+      return new Response(
+        JSON.stringify({
+          access_token: `gh_access_${parsedBody?.code || '1'}`,
+          token_type: 'bearer',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url === 'https://api.github.com/user') {
+      return new Response(
+        JSON.stringify({
+          id: 778899,
+          login: 'david-scribe',
+          name: 'David Scribe',
+          avatar_url: 'https://avatars.githubusercontent.com/u/778899',
+          email: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url === 'https://api.github.com/user/emails') {
+      return new Response(
+        JSON.stringify([
+          { email: 'secondary@example.com', primary: false, verified: true },
+          { email: 'david@example.com', primary: true, verified: true },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
     if (url.includes('generativelanguage.googleapis.com')) {
       geminiCalls.push({ url, body: parsedBody });
       const verdict =
-        nextGeminiDecision === 'NO_BRAINER'
+        nextGeminiDecision === 'BBOX_VERIFY'
           ? {
-              decision: 'NO_BRAINER',
-              confidence: 0.94,
-              title: 'Fix typo on Isaiah 53 header',
-              summary: 'Misspelled scroll subtitle on Isaiah 53.',
-              transcript: 'There is a typo in the Isaiah header',
-              reasoning: 'Unambiguous spelling fix with zero behavioral risk.',
-              riskLevel: 'low',
-              suggestedFiles: ['src/components/FloatingScrollReader.tsx'],
-              actionPlan: 'Correct spelling in FloatingScrollReader.tsx and rebuild.',
+              verified: true,
+              confidence: 0.96,
+              reason: 'Solid gold box cleanly encloses the ancient ink letters.',
             }
-          : {
-              decision: 'NEEDS_OWNER_DECISION',
-              confidence: 0.88,
-              title: 'Consider parchment palette tweak',
-              summary: 'User suggests making the scroll background warmer gold.',
-              transcript: 'Maybe make the scroll background a bit warmer gold',
-              reasoning: 'Subjective visual design preference requiring owner sign-off.',
-              riskLevel: 'medium',
-              suggestedFiles: ['src/styles/scrollReader.css'],
-              actionPlan: 'Review screenshot and decide whether to adjust CSS palette.',
-            };
+          : nextGeminiDecision === 'NO_BRAINER'
+            ? {
+                decision: 'NO_BRAINER',
+                confidence: 0.94,
+                title: 'Fix typo on Isaiah 53 header',
+                summary: 'Misspelled scroll subtitle on Isaiah 53.',
+                transcript: 'There is a typo in the Isaiah header',
+                reasoning: 'Unambiguous spelling fix with zero behavioral risk.',
+                riskLevel: 'low',
+                suggestedFiles: ['src/components/FloatingScrollReader.tsx'],
+                actionPlan: 'Correct spelling in FloatingScrollReader.tsx and rebuild.',
+              }
+            : {
+                decision: 'NEEDS_OWNER_DECISION',
+                confidence: 0.88,
+                title: 'Consider parchment palette tweak',
+                summary: 'User suggests making the scroll background warmer gold.',
+                transcript: 'Maybe make the scroll background a bit warmer gold',
+                reasoning: 'Subjective visual design preference requiring owner sign-off.',
+                riskLevel: 'medium',
+                suggestedFiles: ['src/styles/scrollReader.css'],
+                actionPlan: 'Review screenshot and decide whether to adjust CSS palette.',
+              };
       return new Response(
         JSON.stringify({
           candidates: [{ content: { parts: [{ text: JSON.stringify(verdict) }] } }],
@@ -155,6 +229,12 @@ async function runTests() {
       }
       if (url.endsWith('/dispatches')) {
         return new Response(null, { status: 204 });
+      }
+      if (url.includes('/contents/')) {
+        return new Response(JSON.stringify({ message: 'Not Found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
     }
 
@@ -2652,6 +2732,620 @@ async function runTests() {
     } finally {
       globalThis.caches = originalCaches;
       db6.sqlite.close();
+    }
+
+
+    // 17. Optional OAuth (Google + GitHub), Magic-Link, 5-Tier Engagement Ladder,
+    //     Optional-Name Leaderboard & Automatic Notifications
+    const db8 = createMockD1();
+    const envNoOAuth = { ...env, DB: db8 };
+    const envOAuth = {
+      ...env,
+      DB: db8,
+      GOOGLE_CLIENT_ID: 'g-client-id',
+      GOOGLE_CLIENT_SECRET: 'g-client-secret',
+      GITHUB_OAUTH_CLIENT_ID: 'gh-client-id',
+      GITHUB_OAUTH_CLIENT_SECRET: 'gh-client-secret',
+      AUTH_SESSION_SECRET: 'test-auth-hmac-secret',
+    };
+    const call8 = (pathname, opts = {}, customEnv = envOAuth) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body:
+            opts.body !== undefined
+              ? typeof opts.body === 'string'
+                ? opts.body
+                : JSON.stringify(opts.body)
+              : undefined,
+        }),
+        customEnv,
+        ctx
+      );
+
+    try {
+      // 15a. CORS preflight allows Authorization and PATCH
+      const authCorsRes = await call8('/api/auth/profile', { method: 'OPTIONS' });
+      assert.equal(authCorsRes.status, 204);
+      assert.ok(
+        (authCorsRes.headers.get('Access-Control-Allow-Methods') || '').includes('PATCH'),
+        'CORS must allow PATCH method'
+      );
+      assert.ok(
+        (authCorsRes.headers.get('Access-Control-Allow-Headers') || '').includes('Authorization'),
+        'CORS must allow Authorization header'
+      );
+
+      // 15b. /api/auth/providers & 503 when unconfigured
+      const provUnconf = await (await call8('/api/auth/providers', {}, envNoOAuth)).json();
+      assert.equal(provUnconf.ok, true);
+      assert.deepEqual(provUnconf.providers, { google: false, github: false, magicLink: true });
+      assert.equal(provUnconf.nativeCallbackScheme, 'sourcesbible://auth/callback');
+      assert.equal(provUnconf.authOptional, true);
+
+      const startUnconfRes = await call8(
+        '/api/auth/start/google?redirect=https://sources-bible.pages.dev/',
+        {},
+        envNoOAuth
+      );
+      assert.equal(startUnconfRes.status, 503);
+      const startUnconfJson = await startUnconfRes.json();
+      assert.equal(startUnconfJson.error, 'provider_not_configured');
+
+      const provConf = await (await call8('/api/auth/providers')).json();
+      assert.deepEqual(provConf.providers, { google: true, github: true, magicLink: true });
+
+      // Open redirect rejection
+      const evilRedirectRes = await call8(
+        '/api/auth/start/google?redirect=https://evil.example.com/steal'
+      );
+      assert.equal(evilRedirectRes.status, 400);
+      assert.equal((await evilRedirectRes.json()).error, 'invalid_redirect');
+
+      // 15c. Guest engagement milestones & 1-time deduplication before login (anon_guest_merge)
+      const gEv1 = await (
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { anonUid: 'anon_guest_merge', eventKey: 'explore_3d_bible' },
+        })
+      ).json();
+      assert.equal(gEv1.ok, true);
+      assert.equal(gEv1.recorded, true);
+      assert.equal(gEv1.xpAwarded, 15);
+      assert.equal(gEv1.engagement.tier.level, 1);
+      assert.equal(gEv1.engagement.tier.name, 'Explorer');
+
+      const gEvDup = await (
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { anonUid: 'anon_guest_merge', eventKey: 'explore_3d_bible' },
+        })
+      ).json();
+      assert.equal(gEvDup.recorded, false);
+      assert.equal(gEvDup.deduplicated, true);
+      assert.equal(gEvDup.xpAwarded, 0);
+      assert.equal(gEvDup.engagement.xp, 15);
+
+      // 15d. Google OAuth start -> callback (tampered state fails 400, valid state merges anonUid & redirects with auth_token)
+      const gStartRes = await call8(
+        '/api/auth/start/google?redirect=https://sources-bible.pages.dev/&anonUid=anon_guest_merge&platform=web'
+      );
+      assert.equal(gStartRes.status, 302);
+      const gAuthLoc = new URL(gStartRes.headers.get('Location'));
+      assert.equal(gAuthLoc.hostname, 'accounts.google.com');
+      const gState = gAuthLoc.searchParams.get('state');
+      assert.ok(gState && gState.includes('.'));
+
+      const tamperedCb = await call8(
+        `/api/auth/callback/google?code=g_code_1&state=${encodeURIComponent(gState.slice(0, -4) + '0000')}`
+      );
+      assert.equal(tamperedCb.status, 400);
+
+      const gCbRes = await call8(
+        `/api/auth/callback/google?code=g_code_1&state=${encodeURIComponent(gState)}`
+      );
+      assert.equal(gCbRes.status, 302);
+      const gRedirectLoc = new URL(gCbRes.headers.get('Location'));
+      assert.equal(gRedirectLoc.origin, 'https://sources-bible.pages.dev');
+      const googleToken = gRedirectLoc.searchParams.get('auth_token');
+      assert.ok(googleToken && googleToken.startsWith('sbt_'));
+
+      // Verify /api/auth/me resolves merged XP and defaults showOnLeaderboard to false
+      const gMe = await (
+        await call8('/api/auth/me', {
+          headers: { Authorization: `Bearer ${googleToken}` },
+        })
+      ).json();
+      assert.equal(gMe.ok, true);
+      assert.equal(gMe.authenticated, true);
+      assert.equal(gMe.user.provider, 'google');
+      assert.equal(gMe.user.email, 'miriam@example.com');
+      assert.equal(gMe.user.showOnLeaderboard, false);
+      assert.equal(gMe.engagement.xp, 15, 'Merged anonymous explore_3d_bible event into Google account');
+      assert.equal(gMe.engagement.showOnLeaderboard, false);
+
+      // 15e. GitHub OAuth native callback -> sourcesbible://auth/callback?auth_token=...
+      const ghStartRes = await call8(
+        '/api/auth/start/github?redirect=sourcesbible://auth/callback&anonUid=anon_gh_1&platform=native'
+      );
+      assert.equal(ghStartRes.status, 302);
+      const ghAuthLoc = new URL(ghStartRes.headers.get('Location'));
+      assert.equal(ghAuthLoc.hostname, 'github.com');
+      const ghState = ghAuthLoc.searchParams.get('state');
+
+      const ghCbRes = await call8(
+        `/api/auth/callback/github?code=gh_code_99&state=${encodeURIComponent(ghState)}`
+      );
+      assert.equal(ghCbRes.status, 302);
+      const ghNativeLoc = ghCbRes.headers.get('Location');
+      assert.ok(ghNativeLoc.startsWith('sourcesbible://auth/callback?auth_token=sbt_'));
+      const ghToken = new URL(ghNativeLoc).searchParams.get('auth_token');
+      const ghMe = await (
+        await call8('/api/auth/me', {
+          headers: { Authorization: `Bearer ${ghToken}` },
+        })
+      ).json();
+      assert.equal(ghMe.user.provider, 'github');
+      assert.equal(ghMe.user.email, 'david@example.com', 'Should resolve primary verified email from /user/emails');
+      assert.equal(ghMe.user.displayName, 'David Scribe');
+
+      // 15f. Magic-Link creation, one-time verification, replay rejection & logout
+      const badMlRes = await call8('/api/auth/magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { email: 'not-an-email' },
+      });
+      assert.equal(badMlRes.status, 400);
+
+      const emailsBeforeMl = sentEmails.length;
+      const mlReqRes = await call8('/api/auth/magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          email: 'elena@example.com',
+          displayName: 'Elena R.',
+          redirectUrl: 'http://localhost:5173/',
+          anonUid: 'anon_elena_1',
+          platform: 'web',
+        },
+      });
+      assert.equal(mlReqRes.status, 200);
+      const mlReqJson = await mlReqRes.json();
+      assert.deepEqual(mlReqJson, { ok: true, sent: true, email: 'elena@example.com' });
+      assert.equal(sentEmails.length, emailsBeforeMl + 1);
+      const mlEmail = sentEmails[sentEmails.length - 1];
+      const verifyMatch = mlEmail.body.text.match(/https:\/\/\S+\/api\/auth\/magic-verify\?token=\S+/);
+      assert.ok(verifyMatch, 'Magic-link email should contain verify URL');
+      const verifyPath = verifyMatch[0].replace(baseUrl, '');
+
+      const mlVerifyRes = await call8(verifyPath);
+      assert.equal(mlVerifyRes.status, 302);
+      const mlRedirect = new URL(mlVerifyRes.headers.get('Location'));
+      assert.equal(mlRedirect.origin, 'http://localhost:5173');
+      const elenaToken = mlRedirect.searchParams.get('auth_token');
+      assert.ok(elenaToken && elenaToken.startsWith('sbt_'));
+
+      // Replay must fail 403
+      const mlReplayRes = await call8(verifyPath);
+      assert.equal(mlReplayRes.status, 403);
+
+      // Logout revokes token
+      const logoutRes = await call8('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${elenaToken}` },
+      });
+      assert.equal(logoutRes.status, 200);
+      const afterLogoutMe = await (
+        await call8('/api/auth/me', {
+          headers: { Authorization: `Bearer ${elenaToken}` },
+        })
+      ).json();
+      assert.equal(afterLogoutMe.authenticated, false);
+
+      // 15g. All 5 Engagement Tiers (Explorer -> Witness -> Scribe -> Steward -> Co-Creator) + Tier-Up Notifications
+      // Continue with Miriam's account (currently 15 XP, Level 1 Explorer)
+      for (const evKey of [
+        'open_manuscript',
+        'open_codex_reader',
+        'tap_original_word',
+        'run_unified_search',
+      ]) {
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${googleToken}`,
+          },
+          body: { eventKey: evKey },
+        });
+      }
+      // Now 75 XP (still Tier 1 Explorer), next read_5_minutes (+25) -> 100 XP -> Tier 2 Witness + tier_up notif!
+      const tier2Res = await (
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${googleToken}`,
+          },
+          body: { eventKey: 'read_5_minutes' },
+        })
+      ).json();
+      assert.equal(tier2Res.engagement.xp, 100);
+      assert.equal(tier2Res.tierUp, true);
+      assert.equal(tier2Res.engagement.tier.level, 2);
+      assert.equal(tier2Res.engagement.tier.name, 'Witness');
+      assert.equal(tier2Res.engagement.counts.milestonesCompleted, 6);
+
+      // Also test David reaching Tier 2 via >= 2 validations (< 100 XP)
+      await call8('/api/engagement/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ghToken}` },
+        body: { eventKey: 'validate_word' },
+      });
+      const davidTier2 = await (
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ghToken}` },
+          body: { eventKey: 'validate_word' },
+        })
+      ).json();
+      assert.equal(davidTier2.engagement.xp, 30);
+      assert.equal(davidTier2.engagement.tier.level, 2);
+      assert.equal(davidTier2.engagement.tier.name, 'Witness');
+
+      // Miriam reaches Tier 3 Scribe via propose_mapping_fix (+30 -> 130 XP)
+      const tier3Res = await (
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${googleToken}`,
+          },
+          body: { eventKey: 'propose_mapping_fix' },
+        })
+      ).json();
+      assert.equal(tier3Res.tierUp, true);
+      assert.equal(tier3Res.engagement.tier.level, 3);
+      assert.equal(tier3Res.engagement.tier.name, 'Scribe');
+
+      // Miriam reaches Tier 4 Steward via download_offline_pack (+30) + 2 accepted mappings (+100 -> 260 XP)
+      await call8('/api/engagement/event', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${googleToken}`,
+        },
+        body: { eventKey: 'download_offline_pack' },
+      });
+      await call8('/api/engagement/event', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${googleToken}`,
+        },
+        body: { eventKey: 'mapping_accepted' },
+      });
+      const tier4Res = await (
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${googleToken}`,
+          },
+          body: { eventKey: 'mapping_accepted' },
+        })
+      ).json();
+      assert.equal(tier4Res.tierUp, true);
+      assert.equal(tier4Res.engagement.tier.level, 4);
+      assert.equal(tier4Res.engagement.tier.name, 'Steward');
+
+      // Miriam reaches Tier 5 Co-Creator via feedback_acted_on (+100 -> 360 XP, >=1 accepted mapping AND >=1 acted-on feedback)
+      const tier5Res = await (
+        await call8('/api/engagement/event', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${googleToken}`,
+          },
+          body: { eventKey: 'feedback_acted_on' },
+        })
+      ).json();
+      assert.equal(tier5Res.tierUp, true);
+      assert.equal(tier5Res.engagement.tier.level, 5);
+      assert.equal(tier5Res.engagement.tier.name, 'Co-Creator');
+      assert.equal(tier5Res.engagement.nextTier, null);
+      assert.equal(tier5Res.engagement.progressPct, 100);
+
+      // 15h. Optional-Name Leaderboard Privacy (show_on_leaderboard = 0 NEVER leaks into public entries!)
+      const lbHidden = await (
+        await call8('/api/engagement/leaderboard', {
+          headers: { Authorization: `Bearer ${googleToken}` },
+        })
+      ).json();
+      assert.equal(lbHidden.ok, true);
+      assert.equal(lbHidden.entries.length, 0, 'Unopted users MUST NOT appear in public leaderboard');
+      assert.ok(lbHidden.self);
+      assert.equal(lbHidden.self.xp, 360);
+      assert.equal(lbHidden.self.tier.name, 'Co-Creator');
+      assert.equal(lbHidden.self.showOnLeaderboard, false);
+
+      // Opt Miriam in via PATCH /api/auth/profile
+      const optInRes = await (
+        await call8('/api/auth/profile', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${googleToken}`,
+          },
+          body: { displayName: 'Scholar Miriam', showOnLeaderboard: true },
+        })
+      ).json();
+      assert.equal(optInRes.ok, true);
+      assert.equal(optInRes.user.showOnLeaderboard, true);
+      assert.equal(optInRes.user.displayName, 'Scholar Miriam');
+
+      // Opt in a guest contributor too
+      await call8('/api/engagement/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { anonUid: 'guest_optin_1', eventKey: 'validate_word' },
+      });
+      await call8('/api/auth/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: { anonUid: 'guest_optin_1', displayName: 'Guest Naomi', showOnLeaderboard: true },
+      });
+
+      const lbVisible = await (
+        await call8('/api/engagement/leaderboard?anonUid=anon_gh_1', {
+          headers: { Authorization: `Bearer ${ghToken}` },
+        })
+      ).json();
+      assert.equal(lbVisible.entries.length, 2);
+      assert.equal(lbVisible.entries[0].displayName, 'Scholar Miriam');
+      assert.equal(lbVisible.entries[0].xp, 360);
+      assert.equal(lbVisible.entries[1].displayName, 'Guest Naomi');
+      assert.equal(lbVisible.entries[1].xp, 15);
+      // David (opted out) is still excluded from entries, but sees private self!
+      assert.ok(lbVisible.entries.every((e) => e.displayName !== 'David Scribe'));
+      assert.equal(lbVisible.self.displayName, 'David Scribe');
+      assert.equal(lbVisible.self.showOnLeaderboard, false);
+
+      // 15i. Automatic Notification Triggers:
+      // 1) POST /api/validations/vote: Proposer proposes fix -> 2nd witness confirms -> promoted === true -> proposer gets mapping_accepted (+50 XP) + notification!
+      await call8('/api/validations/seed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: {
+          items: [
+            {
+              wordKey: '1qisa-a:isaiah:53:5:0',
+              manuscriptId: '1qisa-a',
+              manuscriptName: 'Great Isaiah Scroll',
+              language: 'Hebrew',
+              imagePath: '/images/dss/1qisa-a/col_44.jpg',
+              bookId: 'isaiah',
+              chapter: 53,
+              verse: 5,
+              wordIdx: 0,
+              origWord: 'וְהוּא',
+              gloss: 'But he',
+              aiBoxPct: { x: 30, y: 40, w: 5, h: 2.5 },
+              status: 'unvalidated',
+            },
+          ],
+        },
+      });
+
+      const propFixVote = await (
+        await call8('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: '1qisa-a:isaiah:53:5:0',
+            verdict: 'fix',
+            proposedBoxPct: { x: 31, y: 40, w: 5.5, h: 2.5 },
+            voterUid: 'proposer_u1',
+            contributorName: 'Proposer One',
+            source: 'campaign_hub',
+          },
+        })
+      ).json();
+      assert.equal(propFixVote.status, 'proposed');
+
+      const confirmFixVote = await (
+        await call8('/api/validations/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            wordKey: '1qisa-a:isaiah:53:5:0',
+            verdict: 'yes',
+            voterUid: 'witness_u2',
+            contributorName: 'Witness Two',
+            source: 'campaign_hub',
+          },
+        })
+      ).json();
+      assert.equal(confirmFixVote.promoted, true);
+
+      const proposerEng = await (
+        await call8('/api/engagement/me?anonUid=proposer_u1')
+      ).json();
+      assert.equal(proposerEng.engagement.xp, 80, '30 (propose_mapping_fix) + 50 (mapping_accepted)');
+      assert.equal(proposerEng.engagement.counts.acceptedMappings, 1);
+
+      const proposerNotifs = await (
+        await call8('/api/notifications?anonUid=proposer_u1')
+      ).json();
+      assert.equal(proposerNotifs.ok, true);
+      assert.ok(proposerNotifs.unreadCount >= 1);
+      const mapNotif = proposerNotifs.notifications.find((n) => n.kind === 'mapping_accepted');
+      assert.ok(mapNotif);
+      assert.equal(mapNotif.xpAwarded, 50);
+      assert.ok(mapNotif.deepLink.includes('book=isaiah'));
+
+      // 2) POST /api/bbox-fixes -> Gemini verified -> mapping_accepted notification
+      nextGeminiDecision = 'BBOX_VERIFY';
+      const bboxWaitBefore = waitUntilPromises.length;
+      const bboxAcceptRes = await call8('/api/bbox-fixes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          bookId: 'isaiah',
+          bookName: 'Isaiah',
+          chapter: 53,
+          verse: 11,
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll',
+          wordIdx: 2,
+          ancientLetters: 'אור',
+          originalWord: 'אוֹר',
+          gloss: 'light',
+          oldBoxPct: { x: 42, y: 61, w: 5, h: 2 },
+          newBoxPct: { x: 41.5, y: 60.8, w: 5.5, h: 2.4 },
+          oldBoxPx: { x: 420, y: 610, w: 50, h: 20 },
+          newBoxPx: { x: 415, y: 608, w: 55, h: 24 },
+          anonUid: 'bbox_proposer_1',
+        },
+      });
+      assert.equal(bboxAcceptRes.status, 202);
+      await Promise.allSettled(waitUntilPromises.slice(bboxWaitBefore));
+
+      const bboxNotifs = await (
+        await call8('/api/notifications?anonUid=bbox_proposer_1')
+      ).json();
+      assert.ok(
+        bboxNotifs.notifications.some((n) => n.kind === 'mapping_accepted' && n.xpAwarded === 50),
+        'bbox-fixes verification should emit mapping_accepted notification'
+      );
+
+      // 3) POST /api/feedback (with David's token) -> POST /api/feedback/:id/resolve -> feedback_acted_on (+100 XP) + notification!
+      nextGeminiDecision = 'NO_BRAINER';
+      const fbWaitBefore = waitUntilPromises.length;
+      const davidFbRes = await call8('/api/feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ghToken}`,
+        },
+        body: {
+          app: 'web',
+          anonUserId: 'anon_gh_1',
+          sessionId: 's_gh_1',
+          category: 'UX',
+          text: 'Typo in Codex Sinaiticus subtitle',
+          context: { stage: 'codex', bookId: 'john', chapter: 1, verse: 1 },
+        },
+      });
+      assert.equal(davidFbRes.status, 201);
+      const davidFbJson = await davidFbRes.json();
+      assert.ok(davidFbJson.item.userId, 'Feedback should record authenticated user_id');
+      await Promise.allSettled(waitUntilPromises.slice(fbWaitBefore));
+
+      const resolveDavidFb = await call8(`/api/feedback/${davidFbJson.item.id}/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.ADMIN_SECRET}`,
+        },
+        body: { resolutionNote: 'Fixed subtitle typo.' },
+      });
+      assert.equal(resolveDavidFb.status, 200);
+
+      const davidNotifs = await (
+        await call8('/api/notifications?anonUid=anon_gh_1', {
+          headers: { Authorization: `Bearer ${ghToken}` },
+        })
+      ).json();
+      const fbActedNotif = davidNotifs.notifications.find((n) => n.kind === 'feedback_acted_on');
+      assert.ok(fbActedNotif, 'Resolving feedback must create feedback_acted_on notification');
+      assert.equal(fbActedNotif.title, 'Your product feedback was acted on!');
+      assert.equal(fbActedNotif.xpAwarded, 100);
+      assert.ok(fbActedNotif.deepLink.includes('book=john'));
+
+      // Mark one notification read + mark all read
+      const countBeforeRead = davidNotifs.unreadCount;
+      assert.ok(countBeforeRead >= 1);
+      const readOne = await (
+        await call8('/api/notifications/read', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ghToken}`,
+          },
+          body: { id: fbActedNotif.id, anonUid: 'anon_gh_1' },
+        })
+      ).json();
+      assert.equal(readOne.ok, true);
+      assert.equal(readOne.unreadCount, countBeforeRead - 1);
+
+      const readAll = await (
+        await call8('/api/notifications/read-all', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ghToken}`,
+          },
+          body: { anonUid: 'anon_gh_1' },
+        })
+      ).json();
+      assert.equal(readAll.ok, true);
+      assert.equal(readAll.unreadCount, 0);
+
+      // 15j. Zero-downtime lazy migration check on legacy DB without new tables/columns
+      const legacySqlite = new DatabaseSync(':memory:');
+      legacySqlite.exec(`
+        CREATE TABLE users (anon_user_id TEXT PRIMARY KEY, first_app TEXT NOT NULL, last_app TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+        CREATE TABLE feedback (id TEXT PRIMARY KEY, app TEXT NOT NULL, anon_user_id TEXT NOT NULL, session_id TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', transcript TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT 'UI', screenshot_file TEXT, audio_file TEXT, audio_mime TEXT, context_json TEXT NOT NULL DEFAULT '{}', triage_json TEXT, decision TEXT, confidence REAL, risk_level TEXT, title TEXT, summary TEXT, reasoning TEXT, suggested_files_json TEXT NOT NULL DEFAULT '[]', action_plan TEXT, status TEXT NOT NULL DEFAULT 'triaging', github_repo TEXT, github_issue_number INTEGER, github_issue_url TEXT, github_dispatch_sent INTEGER NOT NULL DEFAULT 0, owner_note TEXT, decided_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        CREATE TABLE contributors (voter_uid TEXT PRIMARY KEY, display_name TEXT NOT NULL, verifications_count INTEGER NOT NULL DEFAULT 0, proposals_count INTEGER NOT NULL DEFAULT 0, confirmations_count INTEGER NOT NULL DEFAULT 0, xp INTEGER NOT NULL DEFAULT 0, last_campaign TEXT, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+      `);
+      const legacyDb = {
+        sqlite: legacySqlite,
+        prepare(sql) {
+          const makeP = (bound = []) => ({
+            bind: (...args) => makeP(args),
+            first: async () => legacySqlite.prepare(sql).get(...bound) || null,
+            all: async () => ({ success: true, results: legacySqlite.prepare(sql).all(...bound) }),
+            run: async () => {
+              const info = legacySqlite.prepare(sql).run(...bound);
+              return { success: true, meta: { changes: info.changes } };
+            },
+            _sql: sql,
+            _bound: bound,
+          });
+          return makeP();
+        },
+        async batch(stmts) {
+          const out = [];
+          for (const st of stmts) out.push(await st.run());
+          return out;
+        },
+      };
+      try {
+        const lazyRes = await call8(
+          '/api/engagement/event',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { anonUid: 'legacy_u1', eventKey: 'explore_3d_bible' },
+          },
+          { ...envOAuth, DB: legacyDb }
+        );
+        assert.equal(lazyRes.status, 200);
+        const lazyJson = await lazyRes.json();
+        assert.equal(lazyJson.engagement.xp, 15);
+        const contribCols = legacySqlite.prepare(`PRAGMA table_info(contributors)`).all().map((r) => r.name);
+        assert.ok(contribCols.includes('show_on_leaderboard'));
+        const fbCols = legacySqlite.prepare(`PRAGMA table_info(feedback)`).all().map((r) => r.name);
+        assert.ok(fbCols.includes('user_id'));
+      } finally {
+        legacySqlite.close();
+      }
+    } finally {
+      db8.sqlite.close();
     }
 
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');

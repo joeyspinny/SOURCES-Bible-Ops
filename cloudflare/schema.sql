@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS feedback (
   id TEXT PRIMARY KEY,
   app TEXT NOT NULL,
   anon_user_id TEXT NOT NULL,
+  user_id TEXT,
   session_id TEXT NOT NULL,
   text TEXT NOT NULL DEFAULT '',
   transcript TEXT NOT NULL DEFAULT '',
@@ -153,6 +154,8 @@ CREATE TABLE IF NOT EXISTS bbox_fixes (
   old_box_px_json TEXT NOT NULL,
   new_box_px_json TEXT NOT NULL,
   reporter_email TEXT,
+  reporter_uid TEXT,
+  user_id TEXT,
   share_url TEXT,
   status TEXT NOT NULL DEFAULT 'verifying',
   gemini_verified INTEGER NOT NULL DEFAULT 0,
@@ -274,6 +277,8 @@ CREATE TABLE IF NOT EXISTS contributors (
   proposals_count INTEGER NOT NULL DEFAULT 0,
   confirmations_count INTEGER NOT NULL DEFAULT 0,
   xp INTEGER NOT NULL DEFAULT 0,
+  show_on_leaderboard INTEGER NOT NULL DEFAULT 0,
+  user_id TEXT,
   last_campaign TEXT,
   updated_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL
@@ -295,3 +300,73 @@ CREATE TABLE IF NOT EXISTS daily_usage (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (day, app)
 );
+
+-- Optional Authenticated User Accounts (distinct from telemetry `users` table)
+CREATE TABLE IF NOT EXISTS auth_users (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  provider_sub TEXT NOT NULL,
+  email TEXT,
+  display_name TEXT,
+  avatar_url TEXT,
+  show_on_leaderboard INTEGER NOT NULL DEFAULT 0,
+  xp INTEGER NOT NULL DEFAULT 0,
+  tier_level INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(provider, provider_sub)
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_users_email ON auth_users(email);
+CREATE INDEX IF NOT EXISTS idx_auth_users_xp ON auth_users(xp DESC, updated_at ASC);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS magic_login_tokens (
+  token_hash TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  display_name TEXT,
+  redirect_url TEXT,
+  anon_uid TEXT,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS engagement_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_uid TEXT NOT NULL,
+  user_id TEXT,
+  event_key TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  xp INTEGER NOT NULL DEFAULT 0,
+  meta_json TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_engagement_events_actor ON engagement_events(actor_uid, event_key);
+CREATE INDEX IF NOT EXISTS idx_engagement_events_user ON engagement_events(user_id, event_key);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  recipient_uid TEXT,
+  user_id TEXT,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  deep_link TEXT,
+  related_id TEXT,
+  xp_awarded INTEGER NOT NULL DEFAULT 0,
+  is_read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_uid_read ON notifications(recipient_uid, is_read, created_at);
