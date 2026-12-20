@@ -2550,28 +2550,18 @@ function rangeVerses(bookId, chapter, startVerse, endVerse) {
 
 const CAMPAIGNS_CATALOG = [
   {
-    slug: 'advent-nativity',
-    title: 'Advent & Nativity Scrolls',
-    seasonTag: 'Advent · Dec 2026',
-    subtitle: 'Featured Seasonal · Dead Sea Scrolls & 4th-Century Codices',
+    slug: 'community-second-witness',
+    title: 'Approve Proposed Mappings',
+    seasonTag: 'Community 2nd Witness',
+    subtitle:
+      'Review and confirm word-box alignments proposed by fellow readers — 2 witnesses promote each fix live.',
     description:
-      'Verify the ancient prophecies and Gospel birth narratives across the Dead Sea Scrolls, Leningrad Codex, and 4th-century Greek uncial codices.',
+      'Review and confirm word-box alignments proposed by fellow readers — 2 witnesses promote each fix live.',
     featured: true,
     status: 'active',
     order: 1,
     manuscripts: ['1qisa-a', 'leningrad-codex', 'codex-vaticanus', 'codex-sinaiticus'],
-    targetVerses: [
-      { bookId: 'isaiah', chapter: 9, verse: 6 },
-      { bookId: 'isaiah', chapter: 40, verse: 3 },
-      { bookId: 'isaiah', chapter: 53, verse: 5 },
-      { bookId: 'matthew', chapter: 1, verse: 23 },
-      { bookId: 'matthew', chapter: 2, verse: 1 },
-      { bookId: 'luke', chapter: 2, verse: 7 },
-      { bookId: 'luke', chapter: 2, verse: 11 },
-      { bookId: 'luke', chapter: 2, verse: 14 },
-      { bookId: 'john', chapter: 1, verse: 1 },
-      { bookId: 'john', chapter: 1, verse: 14 },
-    ],
+    targetVerses: [],
   },
   {
     slug: 'finish-jonah',
@@ -2632,6 +2622,16 @@ const CAMPAIGNS_CATALOG = [
   },
 ];
 
+const CAMPAIGN_SLUG_ALIASES = new Map([
+  ['advent-nativity', 'community-second-witness'],
+]);
+
+function resolveCampaignAliasSlug(slug) {
+  if (!slug || typeof slug !== 'string') return '';
+  const clean = slug.trim().toLowerCase();
+  return CAMPAIGN_SLUG_ALIASES.get(clean) || clean;
+}
+
 const CAMPAIGN_BY_SLUG = new Map(CAMPAIGNS_CATALOG.map((c) => [c.slug, c]));
 const CAMPAIGN_BOOK_IDS = Array.from(
   new Set(CAMPAIGNS_CATALOG.flatMap((c) => c.targetVerses.map((v) => v.bookId)))
@@ -2667,6 +2667,9 @@ function resolveCampaignSlugForRow(bookId, chapter, verse, manuscriptId = null) 
 
 function rowBelongsToCampaign(item, camp) {
   if (!item || !camp) return false;
+  if (camp.slug === 'community-second-witness') {
+    return item.status === 'proposed';
+  }
   if (
     camp._verseKeySet.has(campaignRefKey(item.bookId, item.chapter, item.verse)) &&
     camp._msSet.has(item.manuscriptId)
@@ -2797,7 +2800,7 @@ function hydrateActivityRow(row) {
     sanitizeDisplayName(row.contributor_display_name || row.contributor_name || '') ||
     fallbackContributorName(row.voter_uid);
   const campSlug =
-    row.campaign_slug ||
+    (row.campaign_slug ? resolveCampaignAliasSlug(row.campaign_slug) : null) ||
     resolveCampaignSlugForRow(row.book_id, Number(row.chapter), Number(row.verse), row.manuscript_id);
   return {
     id: row.id,
@@ -2846,8 +2849,9 @@ function computeCampaignStats(items, contributorUids = new Set()) {
   for (const it of items) {
     totalWords += 1;
     const isHumanValidated =
-      it.status === 'validated' &&
-      (it.validatedBy === 'super_user' || it.validatedBy === 'community_consensus');
+      (it.status === 'validated' &&
+        (it.validatedBy === 'super_user' || it.validatedBy === 'community_consensus')) ||
+      it.status === 'verified';
     if (isHumanValidated) {
       confirmedWords += 1;
       continue;
@@ -2965,11 +2969,12 @@ function hydrateWordValidationRow(row) {
     row.unreadable_votes ?? row.unreadable_count ?? row.unreadableCount ?? 0
   );
   const isHumanValidated =
-    row.status === 'validated' &&
-    (row.validated_by === 'super_user' || row.validated_by === 'community_consensus');
+    (row.status === 'validated' &&
+      (row.validated_by === 'super_user' || row.validated_by === 'community_consensus')) ||
+    row.status === 'verified';
   const flagged = Boolean(noVotes > 0 && !isHumanValidated);
   const displayBoxPct =
-    row.status === 'validated'
+    row.status === 'validated' || row.status === 'verified'
       ? validatedBoxPct || aiBoxPct
       : row.status === 'proposed'
         ? latestProposalBoxPct || aiBoxPct
@@ -2986,7 +2991,7 @@ function hydrateWordValidationRow(row) {
     row.status === 'proposed' || (row.status === 'pending_consensus' && yesVotes === 1)
   );
   const campaignSlug =
-    row.campaign_slug ||
+    (row.campaign_slug ? resolveCampaignAliasSlug(row.campaign_slug) : null) ||
     resolveCampaignSlugForRow(row.book_id, Number(row.chapter), Number(row.verse), row.manuscript_id);
 
   const rawConf = row.neural_confidence;
@@ -4556,9 +4561,9 @@ const CURATED_APP_RELEASES = [
     manuscriptId: '1qisa-a',
     manuscriptName: 'Great Isaiah Scroll',
     wordText: null,
-    campaignSlug: 'advent-nativity',
+    campaignSlug: 'community-second-witness',
     needsSecondWitness: false,
-    deepLink: '?campaign=advent-nativity',
+    deepLink: '?campaign=community-second-witness',
     reviewDeepLink: null,
     authorName: 'SOURCES Team',
     authorIsPublic: true,
@@ -4578,9 +4583,9 @@ const CURATED_APP_RELEASES = [
     manuscriptId: null,
     manuscriptName: 'Community & Profile',
     wordText: null,
-    campaignSlug: 'advent-nativity',
+    campaignSlug: 'community-second-witness',
     needsSecondWitness: false,
-    deepLink: '?campaign=advent-nativity',
+    deepLink: '?campaign=community-second-witness',
     reviewDeepLink: null,
     authorName: 'SOURCES Team',
     authorIsPublic: true,
@@ -4652,15 +4657,47 @@ function toFeedTimestamp(raw) {
   return { ms: now, iso: new Date(now).toISOString() };
 }
 
+function buildExactVerseDeepLink({
+  bookSlug,
+  chapter,
+  verse,
+  manuscriptId,
+  wordIndex,
+  wordText = null,
+  review = false,
+}) {
+  const cleanBook = encodeURIComponent(String(bookSlug || '').trim());
+  const ch = Math.max(1, Number(chapter || 1));
+  const vs = Math.max(1, Number(verse || 1));
+  const ms = encodeURIComponent(String(manuscriptId || '').trim());
+  const wi = Math.max(0, Number.isFinite(Number(wordIndex)) ? Math.floor(Number(wordIndex)) : 0);
+  let link = `?book=${cleanBook}&chapter=${ch}&verse=${vs}&ms=${ms}&wi=${wi}`;
+  if (review) {
+    link += '&review=1';
+    const cleanWord = typeof wordText === 'string' ? wordText.trim() : '';
+    if (cleanWord) {
+      link += `&word=${encodeURIComponent(cleanWord)}`;
+    }
+  }
+  return link;
+}
+
 function buildProposedReviewDeepLink(row) {
   const bookSlug = normalizeBookId(row.book_id) || String(row.book_id || '').trim();
   const chapter = Math.max(1, Number(row.chapter || 1));
   const verse = Math.max(1, Number(row.verse || 1));
-  const campaignSlug =
-    row.campaign_slug ||
-    resolveCampaignSlugForRow(bookSlug, chapter, verse, row.manuscript_id) ||
-    'advent-nativity';
-  return `?campaign=${encodeURIComponent(campaignSlug)}&book=${encodeURIComponent(bookSlug)}&chapter=${chapter}&verse=${verse}&review=1`;
+  const manuscriptId = String(row.manuscript_id || '').trim();
+  const wordIndex = Number(row.word_idx ?? row.word_index ?? 0);
+  const wordText = row.orig_word || row.ancient_word || row.gloss || '';
+  return buildExactVerseDeepLink({
+    bookSlug,
+    chapter,
+    verse,
+    manuscriptId,
+    wordIndex,
+    wordText,
+    review: true,
+  });
 }
 
 function resolveFeedPublicAuthor(userId, uid, authUsersById, contribsByUid) {
@@ -4881,13 +4918,22 @@ async function getImprovementsFeed(
     const bookName = r.book_name || bookMeta?.name || bookSlug;
     const chapter = Number(r.chapter || 1);
     const verse = Number(r.verse || 1);
+    const wordIndex = Math.max(0, Number.isFinite(Number(r.word_idx)) ? Math.floor(Number(r.word_idx)) : 0);
     const wordText = r.orig_word || r.ancient_word || r.gloss || 'Word';
     const manuscriptName = r.manuscript_name || r.manuscript_id;
     const campaignSlug =
-      r.campaign_slug ||
+      (r.campaign_slug ? resolveCampaignAliasSlug(r.campaign_slug) : null) ||
       resolveCampaignSlugForRow(bookSlug, chapter, verse, r.manuscript_id) ||
-      'advent-nativity';
-    const reviewDeepLink = buildProposedReviewDeepLink({ ...r, campaign_slug: campaignSlug });
+      'community-second-witness';
+    const deepLink = buildExactVerseDeepLink({
+      bookSlug,
+      chapter,
+      verse,
+      manuscriptId: r.manuscript_id,
+      wordIndex,
+      review: false,
+    });
+    const reviewDeepLink = buildProposedReviewDeepLink(r);
     const ts = toFeedTimestamp(r.latest_proposal_at || r.updated_at || r.created_at);
     const attr = resolveFeedPublicAuthor(
       null,
@@ -4902,16 +4948,18 @@ async function getImprovementsFeed(
       title: `${bookName} ${chapter}:${verse} — ${wordText}`,
       summary: `${manuscriptName} · Box adjustment${r.gloss ? ` for “${r.gloss}”` : ''} awaiting 2nd witness review.`,
       bookId: bookSlug,
+      bookSlug,
       bookName,
       chapter,
       verse,
       verseRef: `${bookName} ${chapter}:${verse}`,
       manuscriptId: r.manuscript_id,
       manuscriptName,
+      wordIndex,
       wordText,
       campaignSlug,
       needsSecondWitness: true,
-      deepLink: reviewDeepLink,
+      deepLink,
       reviewDeepLink,
       authorName: attr.authorName,
       authorIsPublic: attr.authorIsPublic,
@@ -4928,6 +4976,7 @@ async function getImprovementsFeed(
     const bookName = r.book_name || bookMeta?.name || bookSlug;
     const chapter = Number(r.chapter || 1);
     const verse = Number(r.verse || 1);
+    const wordIndex = Math.max(0, Number.isFinite(Number(r.word_idx)) ? Math.floor(Number(r.word_idx)) : 0);
     const wordText = r.orig_word || r.ancient_word || r.gloss || 'Word';
     const manuscriptName = r.manuscript_name || r.manuscript_id;
     const ts = toFeedTimestamp(r.validated_at || r.updated_at || r.created_at);
@@ -4940,16 +4989,25 @@ async function getImprovementsFeed(
       title: `${bookName} ${chapter}:${verse} — ${wordText}`,
       summary: `${manuscriptName} · Word alignment verified${r.validated_by === 'community_consensus' ? ' by 2-witness consensus' : r.validated_by === 'super_user' ? ' by scholar review' : ''}${r.gloss ? ` (“${r.gloss}”)` : ''}.`,
       bookId: bookSlug,
+      bookSlug,
       bookName,
       chapter,
       verse,
       verseRef: `${bookName} ${chapter}:${verse}`,
       manuscriptId: r.manuscript_id,
       manuscriptName,
+      wordIndex,
       wordText,
-      campaignSlug: r.campaign_slug || null,
+      campaignSlug: r.campaign_slug ? resolveCampaignAliasSlug(r.campaign_slug) : null,
       needsSecondWitness: false,
-      deepLink: `?book=${encodeURIComponent(bookSlug)}&chapter=${chapter}&verse=${verse}`,
+      deepLink: buildExactVerseDeepLink({
+        bookSlug,
+        chapter,
+        verse,
+        manuscriptId: r.manuscript_id,
+        wordIndex,
+        review: false,
+      }),
       reviewDeepLink: null,
       authorName: attr.authorName,
       authorIsPublic: attr.authorIsPublic,
@@ -4966,6 +5024,7 @@ async function getImprovementsFeed(
     const bookName = r.book_name || bookMeta?.name || bookSlug;
     const chapter = Number(r.chapter || 1);
     const verse = Number(r.verse || 1);
+    const wordIndex = Math.max(0, Number.isFinite(Number(r.word_idx)) ? Math.floor(Number(r.word_idx)) : 0);
     const wordText = r.original_word || r.ancient_letters || 'Word box';
     const manuscriptName = r.manuscript_name || r.manuscript_id;
     const ts = toFeedTimestamp(r.updated_at || r.created_at);
@@ -4982,16 +5041,25 @@ async function getImprovementsFeed(
       title: `${bookName} ${chapter}:${verse} — ${wordText}`,
       summary: `${manuscriptName} · Scroll box fix verified${r.gloss ? ` (“${r.gloss}”)` : ''}${r.gemini_reason ? ` — ${String(r.gemini_reason).slice(0, 120)}` : '.'}`,
       bookId: bookSlug,
+      bookSlug,
       bookName,
       chapter,
       verse,
       verseRef: `${bookName} ${chapter}:${verse}`,
       manuscriptId: r.manuscript_id,
       manuscriptName,
+      wordIndex,
       wordText,
       campaignSlug: null,
       needsSecondWitness: false,
-      deepLink: `?book=${encodeURIComponent(bookSlug)}&chapter=${chapter}&verse=${verse}`,
+      deepLink: buildExactVerseDeepLink({
+        bookSlug,
+        chapter,
+        verse,
+        manuscriptId: r.manuscript_id,
+        wordIndex,
+        review: false,
+      }),
       reviewDeepLink: null,
       authorName: attr.authorName,
       authorIsPublic: attr.authorIsPublic,
@@ -5125,7 +5193,7 @@ async function getImprovementsFeed(
   rawItems.sort((a, b) => b._sortMs - a._sortMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const newestProposed = rawItems.find((it) => it.kind === 'mapping_proposed');
-  const nextReviewDeepLink = newestProposed?.reviewDeepLink || '?campaign=advent-nativity';
+  const nextReviewDeepLink = newestProposed?.reviewDeepLink || '?campaign=community-second-witness';
 
   const filtered = rawItems.filter((it) => {
     if (activeFilter === 'needs_review') return it.needsSecondWitness === true;
@@ -5222,7 +5290,7 @@ async function toggleImprovementLike(db, { itemId, authUser = null, anonUid = nu
     const wordKey = cleanItemId.slice(4);
     const valRow = await db
       .prepare(
-        `SELECT word_key, status, book_id, chapter, verse, manuscript_id, campaign_slug
+        `SELECT word_key, status, book_id, chapter, verse, manuscript_id, word_idx, orig_word, ancient_word, gloss, campaign_slug
          FROM word_validations WHERE word_key = ? LIMIT 1`
       )
       .bind(wordKey)
@@ -5237,7 +5305,7 @@ async function toggleImprovementLike(db, { itemId, authUser = null, anonUid = nu
   if (!suggestedReviewDeepLink) {
     const topProposed = await db
       .prepare(
-        `SELECT word_key, book_id, chapter, verse, manuscript_id, campaign_slug
+        `SELECT word_key, book_id, chapter, verse, manuscript_id, word_idx, orig_word, ancient_word, gloss, campaign_slug
          FROM word_validations
          WHERE status = 'proposed'
          ORDER BY COALESCE(latest_proposal_at, updated_at, created_at) DESC
@@ -5247,7 +5315,7 @@ async function toggleImprovementLike(db, { itemId, authUser = null, anonUid = nu
       .catch(() => null);
     suggestedReviewDeepLink = topProposed
       ? buildProposedReviewDeepLink(topProposed)
-      : '?campaign=advent-nativity';
+      : '?campaign=community-second-witness';
   }
 
   return {
@@ -7255,7 +7323,7 @@ export default {
             : existingContributor?.display_name || fallbackContributorName(voterUid);
 
         const explicitCampaign = body?.campaignSlug ?? body?.campaign_slug ?? null;
-        const effectiveCampaignSlug =
+        const rawCampaignSlug =
           (explicitCampaign ? String(explicitCampaign).trim().slice(0, 64) : null) ||
           row.campaign_slug ||
           resolveCampaignSlugForRow(
@@ -7264,6 +7332,9 @@ export default {
             Number(row.verse),
             row.manuscript_id
           );
+        const effectiveCampaignSlug = rawCampaignSlug
+          ? resolveCampaignAliasSlug(rawCampaignSlug)
+          : null;
 
         const existingVote = await db
           .prepare(
@@ -7634,10 +7705,15 @@ export default {
         if (promoted && originalProposerUid) {
           const refLabel = `${row.book_name || row.book_id} ${row.chapter}:${row.verse}`;
           const wordLabel = row.orig_word || wordKey;
-          const campPart = effectiveCampaignSlug
-            ? `&campaign=${encodeURIComponent(effectiveCampaignSlug)}`
-            : '';
-          const deepLink = `/?book=${encodeURIComponent(row.book_id)}&chapter=${row.chapter}&verse=${row.verse}&manuscript=${encodeURIComponent(row.manuscript_id)}${campPart}`;
+          const wordIdxNum = Math.max(0, Number.isFinite(Number(row.word_idx)) ? Math.floor(Number(row.word_idx)) : 0);
+          const deepLink = `/${buildExactVerseDeepLink({
+            bookSlug: normalizeBookId(row.book_id) || row.book_id,
+            chapter: row.chapter,
+            verse: row.verse,
+            manuscriptId: row.manuscript_id,
+            wordIndex: wordIdxNum,
+            review: false,
+          })}`;
           await recordEngagementEvent(db, {
             actorUid: originalProposerUid,
             eventKey: 'mapping_accepted',
@@ -8149,6 +8225,8 @@ export default {
 
         const wordMetaByKey = new Map();
         const itemsBySlug = new Map(CAMPAIGNS_CATALOG.map((c) => [c.slug, []]));
+        const proposedVerseKeys = new Set();
+        const proposedManuscriptSet = new Set();
 
         for (const row of allWordsRes?.results || []) {
           totalWordsGlobal += 1;
@@ -8161,8 +8239,9 @@ export default {
               ? String(row.moe_tier)
               : 'dss_cv_ocr';
           const isHumanValidated =
-            status === 'validated' &&
-            (validatedBy === 'super_user' || validatedBy === 'community_consensus');
+            (status === 'validated' &&
+              (validatedBy === 'super_user' || validatedBy === 'community_consensus')) ||
+            status === 'verified';
 
           if (isHumanValidated) {
             confirmedWordsGlobal += 1;
@@ -8170,6 +8249,8 @@ export default {
           } else if (status === 'proposed') {
             proposedWordsGlobal += 1;
             poolProposed += 1;
+            proposedVerseKeys.add(campaignRefKey(row.book_id, Number(row.chapter), Number(row.verse)));
+            if (row.manuscript_id) proposedManuscriptSet.add(row.manuscript_id);
           } else if (status === 'rejected') {
             poolRejected += 1;
           } else {
@@ -8191,6 +8272,9 @@ export default {
 
           const chapter = Number(row.chapter);
           const verse = Number(row.verse);
+          const normalizedRowCamp = row.campaign_slug
+            ? resolveCampaignAliasSlug(row.campaign_slug)
+            : null;
           const item = {
             wordKey: row.word_key,
             manuscriptId: row.manuscript_id,
@@ -8199,12 +8283,13 @@ export default {
             verse,
             status,
             validatedBy,
+            isHumanValidated,
             noVotes,
             yesVotes,
             flagged: Boolean(noVotes > 0 && !isHumanValidated),
             moeTier,
             campaignSlug:
-              row.campaign_slug ||
+              normalizedRowCamp ||
               resolveCampaignSlugForRow(row.book_id, chapter, verse, row.manuscript_id),
           };
           wordMetaByKey.set(row.word_key, item);
@@ -8237,13 +8322,56 @@ export default {
           const voteRefItem = wordMetaByKey.get(vr.word_key);
           if (!voteRefItem) continue;
           for (const camp of CAMPAIGNS_CATALOG) {
-            if (rowBelongsToCampaign(voteRefItem, camp)) {
+            if (camp.slug === 'community-second-witness') {
+              if (voteRefItem.status === 'proposed' || voteRefItem.isHumanValidated) {
+                contributorsBySlug.get(camp.slug).add(vr.voter_uid);
+              }
+            } else if (rowBelongsToCampaign(voteRefItem, camp)) {
               contributorsBySlug.get(camp.slug).add(vr.voter_uid);
             }
           }
         }
 
         const campaigns = CAMPAIGNS_CATALOG.map((camp) => {
+          if (camp.slug === 'community-second-witness') {
+            const proposedCount = proposedWordsGlobal;
+            const verifiedCount = confirmedWordsGlobal;
+            const remainingProposed = proposedCount;
+            const totalWords = proposedCount + verifiedCount;
+            const pctComplete =
+              totalWords > 0 ? Math.round((verifiedCount / totalWords) * 1000) / 10 : 0;
+            return {
+              slug: camp.slug,
+              title: camp.title,
+              seasonTag: camp.seasonTag,
+              subtitle: camp.subtitle,
+              description: camp.description,
+              featured: camp.featured,
+              status: camp.status,
+              manuscripts:
+                proposedManuscriptSet.size > 0
+                  ? Array.from(proposedManuscriptSet)
+                  : camp.manuscripts,
+              targetVersesCount: proposedVerseKeys.size,
+              totalWords,
+              confirmedWords: verifiedCount,
+              proposedWords: proposedCount,
+              proposedCount,
+              verifiedCount,
+              remainingProposed,
+              flaggedWords: 0,
+              aiWords: 0,
+              needsHumanWords: proposedCount,
+              neuralAlignedWords: 0,
+              pctComplete,
+              pctHumanConfirmed: pctComplete,
+              pctAlignedOrConfirmed: pctComplete,
+              exceptionQueueCount: proposedCount,
+              allQueueCount: proposedCount,
+              contributorCount: (contributorsBySlug.get(camp.slug) || new Set()).size,
+              awaitingSecondWitnessCount: proposedCount,
+            };
+          }
           const items = itemsBySlug.get(camp.slug) || [];
           const stats = computeCampaignStats(items, contributorsBySlug.get(camp.slug) || new Set());
           return {
@@ -8306,9 +8434,10 @@ export default {
 
       // GET /api/campaigns/export-spix-patch?campaign=...
       if (request.method === 'GET' && pathname === '/api/campaigns/export-spix-patch') {
-        const campaignParam = String(url.searchParams.get('campaign') || '')
+        const rawCampaignParam = String(url.searchParams.get('campaign') || '')
           .trim()
           .toLowerCase();
+        const campaignParam = rawCampaignParam ? resolveCampaignAliasSlug(rawCampaignParam) : '';
         const camp = campaignParam ? CAMPAIGN_BY_SLUG.get(campaignParam) || null : null;
 
         const res = await db
@@ -8324,7 +8453,7 @@ export default {
         for (const row of res?.results || []) {
           const item = hydrateWordValidationRow(row);
           if (campaignParam) {
-            if (camp) {
+            if (camp && camp.slug !== 'community-second-witness') {
               if (!rowBelongsToCampaign(item, camp)) continue;
             } else if ((item.campaignSlug || '').toLowerCase() !== campaignParam) {
               continue;
@@ -8383,12 +8512,13 @@ export default {
       // GET /api/campaigns/:slug?voterUid=...&mode=exceptions|all
       const campaignSlugMatch = pathname.match(/^\/api\/campaigns\/([^/]+)$/);
       if (request.method === 'GET' && campaignSlugMatch) {
-        const slug = decodeURIComponent(campaignSlugMatch[1]).trim().toLowerCase();
+        const rawSlug = decodeURIComponent(campaignSlugMatch[1]).trim().toLowerCase();
+        const slug = resolveCampaignAliasSlug(rawSlug);
         const camp = CAMPAIGN_BY_SLUG.get(slug);
         if (!camp) {
           return jsonResponse(request, env, 404, {
             ok: false,
-            error: `Campaign "${slug}" not found`,
+            error: `Campaign "${rawSlug}" not found`,
           });
         }
         const voterUid = String(
@@ -8398,6 +8528,290 @@ export default {
           .slice(0, 128);
         const rawMode = String(url.searchParams.get('mode') || 'exceptions').trim().toLowerCase();
         const mode = rawMode === 'all' ? 'all' : 'exceptions';
+
+        if (slug === 'community-second-witness') {
+          await ensureSchema(db);
+          await ensureAuthEngagementTables(db);
+          const queueLimit = Math.max(
+            1,
+            Math.min(200, Number.parseInt(String(url.searchParams.get('queueLimit') || '100'), 10) || 100)
+          );
+
+          const [countsRow, proposedRes, votesRes, userVotesRes, globalLeaderboard] =
+            await Promise.all([
+              db
+                .prepare(
+                  `SELECT
+                    SUM(CASE WHEN status = 'proposed' THEN 1 ELSE 0 END) AS proposed_count,
+                    SUM(CASE WHEN ((status = 'validated' AND validated_by IN ('super_user', 'community_consensus')) OR status = 'verified') THEN 1 ELSE 0 END) AS verified_count
+                   FROM word_validations`
+                )
+                .first(),
+              db
+                .prepare(
+                  `SELECT * FROM word_validations
+                   WHERE status = 'proposed'
+                   ORDER BY COALESCE(latest_proposal_at, updated_at, created_at) DESC
+                   LIMIT 100`
+                )
+                .all(),
+              db
+                .prepare(
+                  `SELECT
+                    v.id, v.word_key, v.voter_uid, v.contributor_name, v.verdict, v.created_at,
+                    w.book_id, w.book_name, w.chapter, w.verse, w.orig_word, w.gloss,
+                    w.manuscript_id, w.manuscript_name, w.status AS word_status,
+                    w.validated_by, w.campaign_slug,
+                    c.display_name AS contributor_display_name,
+                    c.xp AS total_xp,
+                    c.verifications_count AS total_verifications,
+                    c.proposals_count AS total_proposals,
+                    c.confirmations_count AS total_confirmations
+                   FROM word_validation_votes v
+                   INNER JOIN word_validations w ON v.word_key = w.word_key
+                   LEFT JOIN contributors c ON v.voter_uid = c.voter_uid
+                   WHERE w.status = 'proposed'
+                      OR (w.status = 'validated' AND w.validated_by IN ('super_user', 'community_consensus'))
+                      OR w.status = 'verified'
+                   ORDER BY v.created_at DESC`
+                )
+                .all(),
+              voterUid
+                ? db
+                    .prepare(
+                      `SELECT v.word_key, v.verdict, v.proposed_box_pct_json
+                       FROM word_validation_votes v
+                       INNER JOIN word_validations w ON v.word_key = w.word_key
+                       WHERE v.voter_uid = ? AND w.status = 'proposed'`
+                    )
+                    .bind(voterUid)
+                    .all()
+                : Promise.resolve({ results: [] }),
+              getGlobalLeaderboard(db, 15),
+            ]);
+
+          const proposedRows = proposedRes?.results || [];
+
+          const proposerUids = Array.from(
+            new Set(proposedRows.map((r) => r.latest_proposal_by_uid).filter(Boolean))
+          );
+          const contribsByUid = new Map();
+          const userIdSet = new Set();
+          for (let i = 0; i < proposerUids.length; i += 60) {
+            const slice = proposerUids.slice(i, i + 60);
+            const placeholders = slice.map(() => '?').join(', ');
+            const res = await db
+              .prepare(
+                `SELECT voter_uid, display_name, show_on_leaderboard, user_id
+                 FROM contributors WHERE voter_uid IN (${placeholders})`
+              )
+              .bind(...slice)
+              .all()
+              .catch(() => ({ results: [] }));
+            for (const c of res?.results || []) {
+              contribsByUid.set(c.voter_uid, c);
+              if (c.user_id) userIdSet.add(c.user_id);
+            }
+          }
+
+          const authUsersById = new Map();
+          const userIds = Array.from(userIdSet);
+          for (let i = 0; i < userIds.length; i += 60) {
+            const slice = userIds.slice(i, i + 60);
+            const placeholders = slice.map(() => '?').join(', ');
+            const res = await db
+              .prepare(
+                `SELECT id, display_name, show_on_leaderboard
+                 FROM auth_users WHERE id IN (${placeholders})`
+              )
+              .bind(...slice)
+              .all()
+              .catch(() => ({ results: [] }));
+            for (const u of res?.results || []) {
+              authUsersById.set(u.id, u);
+            }
+          }
+
+          const userVotesByKey = new Map();
+          for (const uv of userVotesRes?.results || []) {
+            userVotesByKey.set(uv.word_key, {
+              userVerdict: uv.verdict || null,
+              userProposedBoxPct: safeJsonParse(uv.proposed_box_pct_json, null),
+            });
+          }
+
+          const unreadableCountByKey = new Map();
+          const campContribUids = new Set();
+          const campContribMap = new Map();
+          const recentActivity = [];
+
+          for (const vr of votesRes?.results || []) {
+            if (vr.verdict === 'unreadable') {
+              unreadableCountByKey.set(vr.word_key, (unreadableCountByKey.get(vr.word_key) || 0) + 1);
+            }
+            campContribUids.add(vr.voter_uid);
+            if (recentActivity.length < 15) {
+              recentActivity.push(hydrateActivityRow(vr));
+            }
+            const actorName =
+              sanitizeDisplayName(vr.contributor_display_name || vr.contributor_name || '') ||
+              fallbackContributorName(vr.voter_uid);
+            let entry = campContribMap.get(vr.voter_uid);
+            if (!entry) {
+              entry = {
+                voterUid: vr.voter_uid,
+                displayName: actorName,
+                campaignVerifications: 0,
+                campaignProposals: 0,
+                campaignConfirmations: 0,
+                campaignXp: 0,
+                verificationsCount: Number(vr.total_verifications || 0),
+                proposalsCount: Number(vr.total_proposals || 0),
+                confirmationsCount: Number(vr.total_confirmations || 0),
+                xp: Number(vr.total_xp || 0),
+                lastActiveAt: Number(vr.created_at || 0),
+              };
+              campContribMap.set(vr.voter_uid, entry);
+            }
+            entry.campaignVerifications += 1;
+            if (vr.verdict === 'fix') entry.campaignProposals += 1;
+            if (vr.verdict === 'yes') entry.campaignConfirmations += 1;
+            entry.campaignXp += xpForValidationVerdict(vr.verdict);
+          }
+
+          const campaignLeaderboard = Array.from(campContribMap.values())
+            .sort(
+              (a, b) =>
+                b.campaignXp - a.campaignXp ||
+                b.campaignVerifications - a.campaignVerifications ||
+                a.lastActiveAt - b.lastActiveAt
+            )
+            .slice(0, 15)
+            .map((c, idx) => ({ rank: idx + 1, ...c }));
+
+          const campWords = proposedRows.map((row) => {
+            const base = hydrateWordValidationRow(row);
+            const uv = userVotesByKey.get(base.wordKey);
+            const attr = resolveFeedPublicAuthor(
+              null,
+              row.latest_proposal_by_uid || null,
+              authUsersById,
+              contribsByUid
+            );
+            const wordText = row.orig_word || row.ancient_word || row.gloss || '';
+            return {
+              ...base,
+              book: base.bookId,
+              wordIndex: base.wordIdx,
+              wordText,
+              proposedBox: base.latestProposalBoxPct,
+              status: 'proposed',
+              proposerDisplayName: attr.authorName,
+              proposedByName: attr.authorName,
+              authorIsPublic: attr.authorIsPublic,
+              unreadableCount: unreadableCountByKey.get(base.wordKey) || 0,
+              userVerdict: uv ? uv.userVerdict : null,
+              userProposedBoxPct: uv ? uv.userProposedBoxPct : null,
+            };
+          });
+
+          const verseMap = new Map();
+          for (const w of campWords) {
+            const rKey = campaignRefKey(w.bookId, w.chapter, w.verse);
+            if (!verseMap.has(rKey)) {
+              verseMap.set(rKey, {
+                ref: `${w.bookName} ${w.chapter}:${w.verse}`,
+                bookId: w.bookId,
+                bookName: w.bookName,
+                chapter: w.chapter,
+                verse: w.verse,
+                fullVerseEn: w.fullVerseEn || '',
+                confirmedCount: 0,
+                proposedCount: 0,
+                flaggedCount: 0,
+                aiCount: 0,
+                neuralAlignedCount: 0,
+                needsHumanCount: 0,
+                exceptionQueueCount: 0,
+                allQueueCount: 0,
+                totalCount: 0,
+                pctComplete: 0,
+                pctHumanConfirmed: 0,
+                pctAlignedOrConfirmed: 0,
+                words: [],
+              });
+            }
+            const grp = verseMap.get(rKey);
+            if (!grp.fullVerseEn && w.fullVerseEn) grp.fullVerseEn = w.fullVerseEn;
+            grp.words.push(w);
+            grp.totalCount += 1;
+            grp.proposedCount += 1;
+            grp.needsHumanCount += 1;
+            grp.exceptionQueueCount += 1;
+            grp.allQueueCount += 1;
+          }
+          const verses = Array.from(verseMap.values());
+
+          const eligibleSorted = campWords.filter((w) => {
+            if (voterUid && (userVotesByKey.has(w.wordKey) || w.userVerdict === 'unreadable')) {
+              return false;
+            }
+            if (voterUid && w.proposedByUid === voterUid) return false;
+            return true;
+          });
+          const exceptionQueueCount = eligibleSorted.length;
+          const allQueueCount = eligibleSorted.length;
+          const queue = eligibleSorted.slice(0, queueLimit);
+
+          const proposedCount = Number(countsRow?.proposed_count || 0);
+          const verifiedCount = Number(countsRow?.verified_count || 0);
+          const remainingProposed = proposedCount;
+          const totalWords = proposedCount + verifiedCount;
+          const pctComplete =
+            totalWords > 0 ? Math.round((verifiedCount / totalWords) * 1000) / 10 : 0;
+          const msList = Array.from(new Set(campWords.map((w) => w.manuscriptId).filter(Boolean)));
+
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            mode,
+            exceptionQueueCount,
+            allQueueCount,
+            campaign: {
+              slug: camp.slug,
+              title: camp.title,
+              seasonTag: camp.seasonTag,
+              subtitle: camp.subtitle,
+              description: camp.description,
+              featured: camp.featured,
+              status: camp.status,
+              manuscripts: msList.length > 0 ? msList : camp.manuscripts,
+              targetVersesCount: verses.length,
+              totalWords,
+              confirmedWords: verifiedCount,
+              proposedWords: proposedCount,
+              proposedCount,
+              verifiedCount,
+              remainingProposed,
+              flaggedWords: 0,
+              aiWords: 0,
+              needsHumanWords: proposedCount,
+              neuralAlignedWords: 0,
+              pctComplete,
+              pctHumanConfirmed: pctComplete,
+              pctAlignedOrConfirmed: pctComplete,
+              exceptionQueueCount: proposedCount,
+              allQueueCount: proposedCount,
+              contributorCount: campContribUids.size,
+              awaitingSecondWitnessCount: proposedCount,
+            },
+            verses,
+            queue,
+            leaderboard: campaignLeaderboard,
+            globalLeaderboard,
+            recentActivity,
+          });
+        }
+
         const queueLimit = Math.max(
           1,
           Math.min(200, Number.parseInt(String(url.searchParams.get('queueLimit') || '60'), 10) || 60)

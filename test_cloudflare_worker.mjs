@@ -1539,24 +1539,34 @@ async function runTests() {
       assert.equal(childWord.proposedByUid, 'u_hannah');
       assert.equal(childWord.needsSecondWitness, true);
 
-      // Next reader (Joey S.) sees proposed word FIRST in GET /api/campaigns/advent-nativity queue
+      // Next reader (Joey S.) sees proposed word FIRST in GET /api/campaigns/community-second-witness (and legacy advent-nativity alias!)
       const campDetailBefore = await (
-        await call3('/api/campaigns/advent-nativity?voterUid=u_joey')
+        await call3('/api/campaigns/community-second-witness?voterUid=u_joey')
       ).json();
       assert.equal(campDetailBefore.ok, true);
-      assert.equal(campDetailBefore.campaign.slug, 'advent-nativity');
+      assert.equal(campDetailBefore.campaign.slug, 'community-second-witness');
+      assert.equal(campDetailBefore.campaign.proposedCount, 1);
+      assert.equal(campDetailBefore.campaign.verifiedCount, 0);
+      assert.equal(campDetailBefore.campaign.remainingProposed, 1);
       assert.equal(campDetailBefore.campaign.proposedWords, 1);
       assert.equal(campDetailBefore.campaign.confirmedWords, 0);
-      assert.equal(campDetailBefore.queue.length, 3);
+      assert.equal(campDetailBefore.queue.length, 1);
       assert.equal(
         campDetailBefore.queue[0].wordKey,
         '1qisa-a:isaiah:9:6:1',
-        'Proposed word awaiting 2nd witness must be prioritized FIRST in queue'
+        'Proposed word awaiting 2nd witness must be returned in community-second-witness queue'
       );
+
+      const legacyAliasRes = await (
+        await call3('/api/campaigns/advent-nativity?voterUid=u_joey')
+      ).json();
+      assert.equal(legacyAliasRes.ok, true);
+      assert.equal(legacyAliasRes.campaign.slug, 'community-second-witness');
+      assert.equal(legacyAliasRes.queue.length, 1);
 
       // Proposer herself (Hannah) does NOT get her own proposed word back in her queue
       const campDetailHannah = await (
-        await call3('/api/campaigns/advent-nativity?voterUid=u_hannah')
+        await call3('/api/campaigns/community-second-witness?voterUid=u_hannah')
       ).json();
       assert.ok(
         campDetailHannah.queue.every((q) => q.wordKey !== '1qisa-a:isaiah:9:6:1'),
@@ -1624,18 +1634,21 @@ async function runTests() {
       assert.deepEqual(aiYes2.confirmedByNames, ['Hannah M.', 'Joey S.']);
       assert.equal(aiYes2.needsSecondWitness, false);
 
-      // 12e. GET /api/campaigns returns all 4 campaigns, leaderboard, and activity
+      // 12e. GET /api/campaigns returns all 4 campaigns (with community-second-witness featured #1 and no advent-nativity), leaderboard, and activity
       const campsRes = await call3('/api/campaigns');
       assert.equal(campsRes.status, 200);
       const campsJson = await campsRes.json();
       assert.equal(campsJson.ok, true);
       assert.equal(campsJson.campaigns.length, 4);
-      const advent = campsJson.campaigns.find((c) => c.slug === 'advent-nativity');
-      assert.ok(advent);
-      assert.equal(advent.featured, true);
-      assert.equal(advent.totalWords, 3);
-      assert.equal(advent.confirmedWords, 2);
-      assert.equal(advent.contributorCount, 2);
+      assert.equal(campsJson.campaigns.some((c) => c.slug === 'advent-nativity'), false);
+      const csw = campsJson.campaigns[0];
+      assert.equal(csw.slug, 'community-second-witness');
+      assert.equal(csw.featured, true);
+      assert.equal(csw.proposedCount, 0);
+      assert.equal(csw.verifiedCount, 2);
+      assert.equal(csw.remainingProposed, 0);
+      assert.equal(csw.confirmedWords, 2);
+      assert.equal(csw.contributorCount, 2);
       assert.equal(campsJson.leaderboard.length, 2);
       assert.equal(campsJson.leaderboard[0].displayName, 'Hannah M.');
       assert.equal(campsJson.leaderboard[0].xp, 40);
@@ -1990,7 +2003,7 @@ async function runTests() {
       const list4 = await (await call4('/api/campaigns')).json();
       assert.deepEqual(
         list4.campaigns.map((c) => c.slug),
-        ['advent-nativity', 'finish-jonah', 'finish-1john', 'dss-isaiah']
+        ['community-second-witness', 'finish-jonah', 'finish-1john', 'dss-isaiah']
       );
       const dss4 = list4.campaigns.find((c) => c.slug === 'dss-isaiah');
       assert.equal(dss4.totalWords, 1);
@@ -3458,18 +3471,32 @@ async function runTests() {
       assert.equal(feedAll.stats.feedbackShipped, 6, '2 resolved feedback items + 4 curated app releases');
       assert.equal(feedAll.stats.totalLikes, 0);
       assert.ok(
-        feedAll.nextReviewDeepLink && feedAll.nextReviewDeepLink.includes('review=1'),
-        'nextReviewDeepLink should point to newest proposed mapping review'
+        feedAll.nextReviewDeepLink &&
+          feedAll.nextReviewDeepLink.includes('book=') &&
+          feedAll.nextReviewDeepLink.includes('chapter=') &&
+          feedAll.nextReviewDeepLink.includes('verse=') &&
+          feedAll.nextReviewDeepLink.includes('ms=') &&
+          feedAll.nextReviewDeepLink.includes('wi=') &&
+          feedAll.nextReviewDeepLink.includes('review=1') &&
+          !feedAll.nextReviewDeepLink.includes('campaign='),
+        'nextReviewDeepLink should point directly to newest proposed verse+ms+wi without campaign='
       );
 
-      // Verify 4 curated app_release items are present with SOURCES Team public attribution
+      // Verify 4 curated app_release items are present with SOURCES Team public attribution and no advent-nativity
       const releaseItems = feedAll.items.filter((it) => it.kind === 'app_release');
       assert.equal(releaseItems.length, 4);
       assert.ok(
         releaseItems.every((it) => it.authorName === 'SOURCES Team' && it.authorIsPublic === true)
       );
+      assert.ok(
+        releaseItems.every(
+          (it) =>
+            !String(it.deepLink || '').includes('advent-nativity') &&
+            !String(it.campaignSlug || '').includes('advent-nativity')
+        )
+      );
 
-      // Strict Privacy Checks:
+      // Strict Privacy Checks + Exact Deep Links:
       // 1) Opted-out contributor (anon_private_prop) MUST NOT leak 'Private Secret Name'
       const privPropItem = feedAll.items.find((it) => it.id === 'val:1qisa-a:isaiah:9:6:1');
       assert.ok(privPropItem, 'Private proposed mapping must appear in feed');
@@ -3477,13 +3504,88 @@ async function runTests() {
       assert.equal(privPropItem.needsSecondWitness, true);
       assert.equal(privPropItem.authorName, null, 'Opted-out proposer name must NEVER leak');
       assert.equal(privPropItem.authorIsPublic, false);
-      assert.ok(privPropItem.reviewDeepLink.includes('book=isaiah&chapter=9&verse=6&review=1'));
+      assert.equal(privPropItem.bookSlug, 'isaiah');
+      assert.equal(privPropItem.chapter, 9);
+      assert.equal(privPropItem.verse, 6);
+      assert.equal(privPropItem.manuscriptId, '1qisa-a');
+      assert.equal(privPropItem.wordIndex, 1);
+      assert.equal(privPropItem.deepLink, '?book=isaiah&chapter=9&verse=6&ms=1qisa-a&wi=1');
+      assert.ok(
+        privPropItem.reviewDeepLink.includes('book=isaiah&chapter=9&verse=6&ms=1qisa-a&wi=1&review=1')
+      );
+      assert.ok(!privPropItem.reviewDeepLink.includes('campaign='));
 
       // 2) Opted-in guest contributor (guest_optin_1) DOES show 'Guest Naomi'
       const pubPropItem = feedAll.items.find((it) => it.id === 'val:1qisa-a:isaiah:40:3:0');
       assert.ok(pubPropItem);
       assert.equal(pubPropItem.authorName, 'Guest Naomi');
       assert.equal(pubPropItem.authorIsPublic, true);
+
+      // Verify ALL mapping_proposed and mapping_shipped items have structured metadata + exact deep links with NO campaign=
+      const allMappingItems = feedAll.items.filter(
+        (it) => it.kind === 'mapping_proposed' || it.kind === 'mapping_shipped'
+      );
+      assert.equal(allMappingItems.length, 4);
+      for (const mp of allMappingItems) {
+        assert.ok(mp.bookSlug, 'mapping item must include bookSlug');
+        assert.ok(Number.isInteger(mp.chapter), 'mapping item must include chapter');
+        assert.ok(Number.isInteger(mp.verse), 'mapping item must include verse');
+        assert.ok(mp.manuscriptId, 'mapping item must include manuscriptId');
+        assert.ok(Number.isInteger(mp.wordIndex), 'mapping item must include wordIndex');
+        assert.ok(mp.deepLink.includes(`book=${mp.bookSlug}`));
+        assert.ok(mp.deepLink.includes(`chapter=${mp.chapter}`));
+        assert.ok(mp.deepLink.includes(`verse=${mp.verse}`));
+        assert.ok(mp.deepLink.includes(`ms=${encodeURIComponent(mp.manuscriptId)}`));
+        assert.ok(mp.deepLink.includes(`wi=${mp.wordIndex}`));
+        assert.ok(!mp.deepLink.includes('campaign='), 'mapping deepLink must NOT include campaign=');
+        if (mp.kind === 'mapping_proposed') {
+          assert.ok(mp.reviewDeepLink.includes('review=1'));
+          assert.ok(mp.reviewDeepLink.includes(`ms=${encodeURIComponent(mp.manuscriptId)}`));
+          assert.ok(mp.reviewDeepLink.includes(`wi=${mp.wordIndex}`));
+          assert.ok(!mp.reviewDeepLink.includes('campaign='), 'reviewDeepLink must NOT include campaign=');
+        }
+      }
+
+      // Verify live GET /api/campaigns and GET /api/campaigns/community-second-witness with privacy
+      const campsRes8 = await call8('/api/campaigns');
+      assert.equal(campsRes8.status, 200);
+      const camps8 = await campsRes8.json();
+      assert.equal(camps8.campaigns[0].slug, 'community-second-witness');
+      assert.equal(camps8.campaigns[0].featured, true);
+      assert.equal(camps8.campaigns[0].proposedCount, 2);
+      assert.equal(camps8.campaigns[0].verifiedCount, 1);
+      assert.equal(camps8.campaigns[0].remainingProposed, 2);
+      assert.equal(camps8.campaigns.some((c) => c.slug === 'advent-nativity'), false);
+
+      const cswRes8 = await call8('/api/campaigns/community-second-witness');
+      assert.equal(cswRes8.status, 200);
+      const csw8 = await cswRes8.json();
+      assert.equal(csw8.ok, true);
+      assert.equal(csw8.campaign.slug, 'community-second-witness');
+      assert.equal(csw8.campaign.proposedCount, 2);
+      assert.equal(csw8.campaign.verifiedCount, 1);
+      assert.equal(csw8.campaign.remainingProposed, 2);
+      assert.equal(csw8.queue.length, 2);
+      assert.ok(csw8.verses.length >= 1);
+      const cswPrivWord = csw8.queue.find((w) => w.wordKey === '1qisa-a:isaiah:9:6:1');
+      assert.ok(cswPrivWord);
+      assert.equal(cswPrivWord.book, 'isaiah');
+      assert.equal(cswPrivWord.chapter, 9);
+      assert.equal(cswPrivWord.verse, 6);
+      assert.equal(cswPrivWord.manuscriptId, '1qisa-a');
+      assert.equal(cswPrivWord.wordIndex, 1);
+      assert.ok(cswPrivWord.wordText);
+      assert.ok(cswPrivWord.proposedBox);
+      assert.equal(cswPrivWord.status, 'proposed');
+      assert.equal(cswPrivWord.proposerDisplayName, null, 'Opted-out proposer must stay anonymous in queue');
+      const cswPubWord = csw8.queue.find((w) => w.wordKey === '1qisa-a:isaiah:40:3:0');
+      assert.ok(cswPubWord);
+      assert.equal(cswPubWord.proposerDisplayName, 'Guest Naomi', 'Opted-in proposer shows public name');
+
+      // Legacy /api/campaigns/advent-nativity gracefully aliases to community-second-witness
+      const aliasCsw8 = await (await call8('/api/campaigns/advent-nativity')).json();
+      assert.equal(aliasCsw8.campaign.slug, 'community-second-witness');
+      assert.equal(aliasCsw8.queue.length, 2);
 
       // 3) Opted-out authenticated contributor (David Scribe, show_on_leaderboard=0) MUST NOT leak name on feedback
       const davidFbFeedItem = feedAll.items.find((it) => it.id === `fb:${davidFbJson.item.id}`);
@@ -3563,8 +3665,11 @@ async function runTests() {
       assert.equal(likeReleaseOn.likeCount, 1);
       assert.equal(likeReleaseOn.isItemNeedingReview, false);
       assert.ok(likeReleaseOn.suggestedReviewDeepLink.includes('review=1'));
+      assert.ok(likeReleaseOn.suggestedReviewDeepLink.includes('ms='));
+      assert.ok(likeReleaseOn.suggestedReviewDeepLink.includes('wi='));
+      assert.ok(!likeReleaseOn.suggestedReviewDeepLink.includes('campaign='));
 
-      // Toggle ON on proposed mapping -> isItemNeedingReview = true, suggestedReviewDeepLink points to that verse
+      // Toggle ON on proposed mapping -> isItemNeedingReview = true, suggestedReviewDeepLink points to that verse+ms+wi
       const likeProposedOn = await (
         await call8('/api/improvements/like', {
           method: 'POST',
@@ -3577,8 +3682,11 @@ async function runTests() {
       assert.equal(likeProposedOn.likeCount, 1);
       assert.equal(likeProposedOn.isItemNeedingReview, true);
       assert.ok(
-        likeProposedOn.suggestedReviewDeepLink.includes('book=isaiah&chapter=9&verse=6&review=1')
+        likeProposedOn.suggestedReviewDeepLink.includes(
+          'book=isaiah&chapter=9&verse=6&ms=1qisa-a&wi=1&review=1'
+        )
       );
+      assert.ok(!likeProposedOn.suggestedReviewDeepLink.includes('campaign='));
 
       // Verify feed reflects totalLikes = 2 and likedByMe for anon_liker_1 (and false for another caller)
       const feedAfterLikes = await (
