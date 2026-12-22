@@ -71,6 +71,9 @@ function normalizeBookId(raw) {
 function normalizeApp(raw) {
   if (!raw || typeof raw !== 'string') return 'mobile';
   const v = raw.trim().toLowerCase();
+  if (v === 'connections' || v === 'connections-bible' || v.includes('connection')) {
+    return 'connections';
+  }
   if (v.includes('web')) return 'web';
   if (v.includes('mobile') || v.includes('android') || v.includes('ios') || v.includes('capacitor')) {
     return 'mobile';
@@ -218,7 +221,7 @@ const CAMPAIGNS_CACHE_TTL_MS = 60_000;
 const POOL_STATS_CACHE_TTL_MS = 60_000;
 const DASHBOARD_STATS_CACHE_TTL_MS = 120_000;
 const CAMPAIGNS_CACHE_CONTROL = 'public, max-age=30, stale-while-revalidate=60';
-const DASHBOARD_APPS = ['all', 'mobile', 'web'];
+const DASHBOARD_APPS = ['all', 'mobile', 'web', 'connections'];
 const DASHBOARD_RANGES = ['all', '24h', '7d', '30d'];
 
 // Per-DB in-isolate TTL cache so distinct DB instances (e.g., tests) stay isolated
@@ -483,29 +486,30 @@ async function getFeedbackById(db, id) {
   return hydrateFeedbackRow(row);
 }
 
-async function listFeedback(db, { status = 'all', limit = 100 } = {}) {
+async function listFeedback(db, { status = 'all', app = 'all', limit = 100 } = {}) {
   const safeLimit = Math.max(1, Math.min(500, Number.parseInt(String(limit), 10) || 100));
-  let res;
+  const rawApp = String(app || 'all').trim().toLowerCase();
+  const appFilter =
+    rawApp && rawApp !== 'all' ? normalizeApp(rawApp) : null;
+  const where = [];
+  const params = [];
   if (status && status !== 'all') {
     if (status === 'pending' || status === 'queued_for_owner') {
-      res = await db
-        .prepare(
-          `SELECT * FROM feedback WHERE status IN ('queued_for_owner', 'triaging') ORDER BY created_at DESC LIMIT ?`
-        )
-        .bind(safeLimit)
-        .all();
+      where.push(`status IN ('queued_for_owner', 'triaging')`);
     } else {
-      res = await db
-        .prepare(`SELECT * FROM feedback WHERE status = ? ORDER BY created_at DESC LIMIT ?`)
-        .bind(status, safeLimit)
-        .all();
+      where.push(`status = ?`);
+      params.push(status);
     }
-  } else {
-    res = await db
-      .prepare(`SELECT * FROM feedback ORDER BY created_at DESC LIMIT ?`)
-      .bind(safeLimit)
-      .all();
   }
+  if (appFilter) {
+    where.push(`app = ?`);
+    params.push(appFilter);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const res = await db
+    .prepare(`SELECT * FROM feedback ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+    .bind(...params, safeLimit)
+    .all();
   return (res?.results || []).map(hydrateFeedbackRow);
 }
 
@@ -1010,6 +1014,7 @@ const AREA_VIEW_TYPES = new Set([
   'page_view',
   'scroll_open',
   'verse_open',
+  'verse_view',
   'codex_open',
   'journey_step',
 ]);
@@ -1017,7 +1022,10 @@ const AREA_VIEW_TYPES = new Set([
 async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
   await ensureSchema(db);
   const now = Date.now();
-  const appFilter = app === 'mobile' || app === 'web' ? app : null;
+  const rawApp = typeof app === 'string' ? app.trim().toLowerCase() : 'all';
+  const normApp = rawApp && rawApp !== 'all' ? normalizeApp(rawApp) : 'all';
+  const appFilter =
+    normApp === 'mobile' || normApp === 'web' || normApp === 'connections' ? normApp : null;
   let sinceTs = 0;
   if (range === '24h') sinceTs = now - 24 * 60 * 60 * 1000;
   else if (range === '7d') sinceTs = now - 7 * 24 * 60 * 60 * 1000;
@@ -1096,8 +1104,9 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
           SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
           SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved,
           SUM(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END) AS dismissed
-        FROM feedback`
+        FROM feedback ${appFilter ? 'WHERE app = ?' : ''}`
       )
+      .bind(...(appFilter ? [appFilter] : []))
       .first(),
     db
       .prepare(
@@ -1120,6 +1129,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
   const splitAcc = {
     mobile: { users: new Set(), sessions: new Set(), events: 0, timeMs: 0 },
     web: { users: new Set(), sessions: new Set(), events: 0, timeMs: 0 },
+    connections: { users: new Set(), sessions: new Set(), events: 0, timeMs: 0 },
   };
   let totalEvents = 0;
   let totalClicks = 0;
@@ -1134,7 +1144,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
 
   for (const r of eventsRes?.results || []) {
     const dur = Number(r.duration_ms || 0);
-    if (r.app === 'mobile' || r.app === 'web') {
+    if (r.app === 'mobile' || r.app === 'web' || r.app === 'connections') {
       const sp = splitAcc[r.app];
       if (r.anon_user_id) sp.users.add(r.anon_user_id);
       if (r.session_id) sp.sessions.add(r.session_id);
@@ -1161,7 +1171,7 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
         bookStatMap.set(r.book_id, b);
       }
       if (isClick) b.clicks += 1;
-      else if (r.type === 'scroll_open' || r.type === 'verse_open') b.opens += 1;
+      else if (r.type === 'scroll_open' || r.type === 'verse_open' || r.type === 'verse_view') b.opens += 1;
       b.timeSpentMs += dur;
       if (r.anon_user_id) b.users.add(r.anon_user_id);
     }
@@ -1232,6 +1242,12 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
       sessions: splitAcc.web.sessions.size,
       events: splitAcc.web.events,
       timeMs: splitAcc.web.timeMs,
+    },
+    connections: {
+      users: splitAcc.connections.users.size,
+      sessions: splitAcc.connections.sessions.size,
+      events: splitAcc.connections.events,
+      timeMs: splitAcc.connections.timeMs,
     },
   };
 
@@ -1380,6 +1396,9 @@ async function getDashboardStats(db, { app = 'all', range = 'all' } = {}) {
 }
 
 function resolveRepo(app, env) {
+  if (app === 'connections') {
+    return env.GITHUB_REPO_CONNECTIONS || 'joeyspinny/connections-bible';
+  }
   if (app === 'web') {
     return env.GITHUB_REPO_WEB || 'joeyspinny/SOURCES-Bible-Web';
   }
@@ -5878,7 +5897,7 @@ async function getImprovementsFeed(
       verse,
       verseRef: bookMeta && chapter ? `${bookMeta.name} ${chapter}${verse ? `:${verse}` : ''}` : null,
       manuscriptId: codexId ? String(codexId) : null,
-      manuscriptName: r.category ? `${r.category} · ${r.app === 'mobile' ? 'Mobile' : 'Web'}` : null,
+      manuscriptName: r.category ? `${r.category} · ${r.app === 'mobile' ? 'Mobile' : r.app === 'connections' ? 'Connections' : 'Web'}` : null,
       wordText: null,
       campaignSlug: null,
       needsSecondWitness: false,
@@ -6224,8 +6243,8 @@ export default {
         });
       }
 
-      // POST /api/telemetry
-      if (request.method === 'POST' && pathname === '/api/telemetry') {
+      // POST /api/telemetry (or /api/events)
+      if (request.method === 'POST' && (pathname === '/api/telemetry' || pathname === '/api/events')) {
         const payload = await readJsonLimited(request, MAX_TELEMETRY_BYTES);
         const accepted = await ingestTelemetryBatch(
           db,
@@ -10145,7 +10164,9 @@ export default {
       // GET /api/dashboard/stats
       if (request.method === 'GET' && pathname === '/api/dashboard/stats') {
         const rawApp = String(url.searchParams.get('app') || 'all').trim().toLowerCase();
-        const app = rawApp === 'mobile' || rawApp === 'web' ? rawApp : 'all';
+        const normApp = rawApp && rawApp !== 'all' ? normalizeApp(rawApp) : 'all';
+        const app =
+          normApp === 'mobile' || normApp === 'web' || normApp === 'connections' ? normApp : 'all';
         const rawRange = String(url.searchParams.get('range') || 'all').trim().toLowerCase();
         const range =
           rawRange === '24h' || rawRange === '7d' || rawRange === '30d' ? rawRange : 'all';
@@ -10193,8 +10214,9 @@ export default {
       // GET /api/feedback
       if (request.method === 'GET' && pathname === '/api/feedback') {
         const status = url.searchParams.get('status') || 'all';
+        const app = url.searchParams.get('app') || 'all';
         const limit = url.searchParams.get('limit') || '100';
-        const items = await listFeedback(db, { status, limit });
+        const items = await listFeedback(db, { status, app, limit });
         return jsonResponse(request, env, 200, { items });
       }
 

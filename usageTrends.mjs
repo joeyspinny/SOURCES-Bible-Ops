@@ -146,7 +146,7 @@ export function buildTrendSeries(rows, { days, tzOffsetMinutes, now = Date.now()
 
   const series = {};
   const totals = {};
-  for (const app of ['all', 'mobile', 'web']) {
+  for (const app of ['all', 'mobile', 'web', 'connections']) {
     series[app] = dayList.map((day) => {
       const r = byKey.get(`${day}|${app}`);
       const timeMs = r?.timeMs || 0;

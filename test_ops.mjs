@@ -402,15 +402,64 @@ async function runTests() {
 
     delete process.env.ADMIN_SECRET;
 
-    // 11. Health endpoint final check
+    // 11. Connections Bible tab: /api/events, stats?app=connections, feedback + ?app=connections, repo routing
+    assert.match(dashHtml, /data-app="connections"/);
+    const evConnRes = await fetch(`${baseUrl}/api/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        app: 'connections',
+        anonUserId: 'user_conn_1',
+        sessionId: 'sess_conn_1',
+        viewport: { w: 375, h: 667 },
+        events: [
+          { type: 'verse_view', screen: 'landing', bookId: 'romans', durationMs: 6000, ts: now - 500 },
+          { type: 'click', screen: 'landing', nx: 0.48, ny: 0.52, bookId: 'romans', label: 'word_hop', ts: now - 400 },
+        ],
+      }),
+    });
+    assert.equal(evConnRes.status, 200);
+    assert.equal((await evConnRes.json()).accepted, 2);
+
+    const connStatsRes = await fetch(`${baseUrl}/api/dashboard/stats?app=connections`);
+    assert.equal(connStatsRes.status, 200);
+    const connStats = await connStatsRes.json();
+    assert.equal(connStats.overview.totalEvents, 2);
+    assert.equal(connStats.overview.appSplit.connections.events, 2);
+    assert.equal(connStats.booksHeatmap.find((b) => b.id === 'romans')?.opens, 1);
+
+    const connFbRes = await fetch(`${baseUrl}/api/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        app: 'connections-bible',
+        anonUserId: 'user_conn_1',
+        sessionId: 'sess_conn_1',
+        category: 'Idea / UX',
+        text: 'Would be cool to add a dark mode toggle for evening reading',
+        context: { stage: 'landing', bookId: 'romans', chapter: 8, verse: 32 },
+      }),
+    });
+    assert.equal(connFbRes.status, 201);
+    const connFbJson = await connFbRes.json();
+    assert.equal(connFbJson.item.app, 'connections');
+    assert.equal(connFbJson.item.githubRepo, 'joeyspinny/connections-bible');
+
+    const connFbListRes = await fetch(`${baseUrl}/api/feedback?status=all&app=connections`);
+    assert.equal(connFbListRes.status, 200);
+    const connFbList = await connFbListRes.json();
+    assert.equal(connFbList.items.length, 1);
+    assert.equal(connFbList.items[0].app, 'connections');
+
+    // 12. Health endpoint final check
     const healthRes = await fetch(`${baseUrl}/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
     assert.equal(health.status, 'ok');
-    assert.equal(health.users, 3);
-    assert.equal(health.sessions, 3);
-    assert.equal(health.events, 14);
-    assert.equal(health.feedbackPending, 0);
+    assert.equal(health.users, 4);
+    assert.equal(health.sessions, 4);
+    assert.equal(health.events, 16);
+    assert.equal(health.feedbackPending, 1);
     assert.equal(health.feedbackAutoActed, 1);
     assert.equal(health.boxFlagsPending, 0);
 

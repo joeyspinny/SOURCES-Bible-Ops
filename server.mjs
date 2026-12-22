@@ -356,8 +356,8 @@ export function createAppServer({
         return;
       }
 
-      // POST /api/telemetry
-      if (req.method === 'POST' && pathname === '/api/telemetry') {
+      // POST /api/telemetry (or /api/events)
+      if (req.method === 'POST' && (pathname === '/api/telemetry' || pathname === '/api/events')) {
         const rawBody = await readRequestBody(req, 2 * 1024 * 1024);
         let payload;
         try {
@@ -607,8 +607,9 @@ export function createAppServer({
       // GET /api/feedback
       if (req.method === 'GET' && pathname === '/api/feedback') {
         const status = urlObj.searchParams.get('status') || 'all';
+        const app = urlObj.searchParams.get('app') || 'all';
         const limit = urlObj.searchParams.get('limit') || '100';
-        const items = dbStore.listFeedback({ status, limit });
+        const items = dbStore.listFeedback({ status, app, limit });
         sendJson(req, res, 200, { items });
         return;
       }

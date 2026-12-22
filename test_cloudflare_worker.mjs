@@ -80,6 +80,7 @@ async function runTests() {
     GITHUB_TOKEN: 'test-github-token',
     GITHUB_REPO_MOBILE: 'joeyspinny/SOURCES-Bible-Mobile',
     GITHUB_REPO_WEB: 'joeyspinny/SOURCES-Bible-Web',
+    GITHUB_REPO_CONNECTIONS: 'joeyspinny/connections-bible',
     RESEND_API_KEY: 're_test_key_123',
     OWNER_EMAIL: 'owner@example.com',
     EMAIL_FROM: 'SOURCES Bible Ops <onboarding@resend.dev>',
@@ -4148,6 +4149,150 @@ async function runTests() {
       );
     } finally {
       db8.sqlite.close();
+    }
+
+    // 18. Connections Bible ('connections' / 'connections-bible') tab, telemetry, feedback & GitHub repo routing
+    const db9 = createMockD1();
+    const envConn = { ...env, DB: db9 };
+    const pendingConn = [];
+    const ctxConn = { waitUntil: (p) => pendingConn.push(p) };
+    const call9 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body:
+            opts.body !== undefined
+              ? typeof opts.body === 'string'
+                ? opts.body
+                : JSON.stringify(opts.body)
+              : undefined,
+        }),
+        envConn,
+        ctxConn
+      );
+    try {
+      const dashRes9 = await call9('/dashboard');
+      assert.equal(dashRes9.status, 200);
+      const dashHtml9 = await dashRes9.text();
+      assert.match(dashHtml9, /data-app="connections"/);
+      assert.match(dashHtml9, /split-connections/);
+
+      // Ingest via /api/events AND /api/telemetry with 'connections' & 'connections-bible'
+      const evConn1 = await call9('/api/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'connections',
+          anonUserId: 'conn_user_1',
+          sessionId: 'conn_sess_1',
+          viewport: { w: 375, h: 667 },
+          events: [
+            { type: 'verse_view', screen: 'landing', bookId: 'romans', chapter: 8, verse: 32, durationMs: 4000 },
+            { type: 'click', screen: 'landing', nx: 0.5, ny: 0.5, bookId: 'romans', label: 'word_hop' },
+          ],
+        },
+      });
+      assert.equal(evConn1.status, 200);
+      assert.equal((await evConn1.json()).accepted, 2);
+
+      const evConn2 = await call9('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'connections-bible',
+          anonUserId: 'conn_user_2',
+          sessionId: 'conn_sess_2',
+          events: [
+            { type: 'verse_view', screen: 'landing', bookId: 'psalms', chapter: 23, verse: 1, durationMs: 5000 },
+          ],
+        },
+      });
+      assert.equal(evConn2.status, 200);
+      assert.equal((await evConn2.json()).accepted, 1);
+
+      // Add a mobile event to confirm isolation when filtering app=connections
+      await call9('/api/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'mobile',
+          anonUserId: 'mob_user_1',
+          sessionId: 'mob_sess_1',
+          events: [{ type: 'scroll_open', screen: 'scroll', bookId: 'genesis', durationMs: 3000 }],
+        },
+      });
+
+      const statsConn = await (
+        await call9('/api/dashboard/stats?app=connections&range=all', {
+          headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+        })
+      ).json();
+      assert.equal(statsConn.filters.app, 'connections');
+      assert.equal(statsConn.overview.totalEvents, 3);
+      assert.equal(statsConn.overview.uniqueUsersAllTime, 2);
+      assert.equal(statsConn.overview.appSplit.connections.events, 3);
+      assert.equal(statsConn.overview.appSplit.connections.users, 2);
+      assert.equal(statsConn.overview.appSplit.mobile.events, 1);
+      assert.equal(statsConn.booksHeatmap.find((b) => b.id === 'romans')?.opens, 1);
+      assert.equal(statsConn.booksHeatmap.find((b) => b.id === 'genesis')?.opens, 0);
+
+      // Submit feedback for connections + mobile and verify ?app=connections filtering & repo routing
+      const ghCallsBefore = githubCalls.length;
+      const fbConnRes = await call9('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'connections',
+          anonUserId: 'conn_user_1',
+          sessionId: 'conn_sess_1',
+          category: 'Idea / UX',
+          text: 'Maybe we should add a keyboard shortcut hint on desktop',
+          context: { stage: 'landing', bookId: 'romans', chapter: 8, verse: 32 },
+        },
+      });
+      await Promise.all(pendingConn.splice(0));
+      assert.equal(fbConnRes.status, 201);
+      const fbConnJson = await fbConnRes.json();
+      assert.equal(fbConnJson.item.app, 'connections');
+      assert.equal(fbConnJson.item.githubRepo, 'joeyspinny/connections-bible');
+      assert.ok(
+        githubCalls
+          .slice(ghCallsBefore)
+          .some((c) => c.url.includes('/repos/joeyspinny/connections-bible/issues')),
+        'Connections feedback must route GitHub Issue to joeyspinny/connections-bible'
+      );
+
+      await call9('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'mobile',
+          anonUserId: 'mob_user_1',
+          sessionId: 'mob_sess_1',
+          category: 'UI',
+          text: 'Mobile scroll spacing feels tight',
+        },
+      });
+      await Promise.all(pendingConn.splice(0));
+
+      const fbListConn = await (
+        await call9('/api/feedback?status=all&app=connections', {
+          headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+        })
+      ).json();
+      assert.equal(fbListConn.items.length, 1);
+      assert.equal(fbListConn.items[0].app, 'connections');
+
+      const trendsConn = await (
+        await call9('/api/dashboard/trends?days=7', {
+          headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+        })
+      ).json();
+      assert.ok(Array.isArray(trendsConn.series.connections));
+      assert.equal(trendsConn.totals.connections.sessions, 2);
+    } finally {
+      db9.sqlite.close();
     }
 
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');

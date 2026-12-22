@@ -8,6 +8,7 @@ ALLOWED_ORIGINS = "*"
 GEMINI_MODEL = "gemini-3.5-flash"
 GITHUB_REPO_MOBILE = "joeyspinny/SOURCES-Bible-Mobile"
 GITHUB_REPO_WEB = "joeyspinny/SOURCES-Bible-Web"
+GITHUB_REPO_CONNECTIONS = "joeyspinny/connections-bible"
 EMAIL_FROM = "SOURCES Bible Ops <onboarding@resend.dev>"
 # Day boundary for usage trend history, in minutes from UTC (-480 = US Pacific Standard Time).
 USAGE_TZ_OFFSET_MINUTES = "-480"

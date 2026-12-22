@@ -217,6 +217,7 @@
     }
     .split-mobile { background: var(--gold); height: 100%; }
     .split-web { background: var(--cyan); height: 100%; }
+    .split-connections { background: var(--emerald); height: 100%; }
 
     /* Cards & Layout */
     .card {
@@ -610,6 +611,7 @@
           <button class="pill-btn active" data-app="all">All Apps</button>
           <button class="pill-btn" data-app="mobile">Mobile</button>
           <button class="pill-btn" data-app="web">Web</button>
+          <button class="pill-btn" data-app="connections">Connections</button>
         </div>
 
         <div class="pill-group" id="rangeFilterGroup" aria-label="Time range">
@@ -642,10 +644,11 @@
       <div class="kpi-card">
         <div class="kpi-label">Total Time Read</div>
         <div class="kpi-val" id="kpiTimeRead">0m</div>
-        <div class="kpi-sub" id="kpiAppSplitLabel">Mobile 0 · Web 0</div>
+        <div class="kpi-sub" id="kpiAppSplitLabel">Mobile 0 · Web 0 · Connections 0</div>
         <div class="split-bar">
-          <div class="split-mobile" id="splitMobileBar" style="width:50%"></div>
-          <div class="split-web" id="splitWebBar" style="width:50%"></div>
+          <div class="split-mobile" id="splitMobileBar" style="width:34%"></div>
+          <div class="split-web" id="splitWebBar" style="width:33%"></div>
+          <div class="split-connections" id="splitConnectionsBar" style="width:33%"></div>
         </div>
       </div>
 
@@ -666,13 +669,14 @@
     <section class="card" id="usageTrendSection">
       <div class="card-head">
         <div>
-          <h2 class="card-title">Usage Trend — Mobile vs Web</h2>
+          <h2 class="card-title">Usage Trend — Mobile vs Web vs Connections</h2>
           <p class="card-desc" id="trendDesc">Daily active readers and reading hours per app, from persisted daily history.</p>
         </div>
         <div class="controls">
           <div class="trend-legend">
             <span><span class="sw" style="background:var(--gold)"></span>Mobile</span>
             <span><span class="sw" style="background:var(--cyan)"></span>Web</span>
+            <span><span class="sw" style="background:var(--emerald)"></span>Connections</span>
             <span><span class="sw" style="background:repeating-linear-gradient(90deg,var(--text-muted) 0 4px,transparent 4px 7px)"></span>Combined</span>
           </div>
           <div class="pill-group" id="trendDaysGroup">
@@ -968,12 +972,15 @@
       document.getElementById('kpiSessionsSub').textContent = `Avg session: ${fmtDuration(ov.avgSessionMs)} · ${ov.totalClicks} taps`;
 
       document.getElementById('kpiTimeRead').textContent = fmtDuration(ov.totalTimeReadMs);
-      const mUsers = ov.appSplit.mobile.users || 0;
-      const wUsers = ov.appSplit.web.users || 0;
-      const totalSplit = Math.max(1, mUsers + wUsers);
-      document.getElementById('kpiAppSplitLabel').textContent = `Mobile: ${mUsers} users · Web: ${wUsers} users`;
+      const mUsers = ov.appSplit?.mobile?.users || 0;
+      const wUsers = ov.appSplit?.web?.users || 0;
+      const cUsers = ov.appSplit?.connections?.users || 0;
+      const totalSplit = Math.max(1, mUsers + wUsers + cUsers);
+      document.getElementById('kpiAppSplitLabel').textContent =
+        `Mobile: ${mUsers} · Web: ${wUsers} · Connections: ${cUsers}`;
       document.getElementById('splitMobileBar').style.width = `${(mUsers / totalSplit) * 100}%`;
       document.getElementById('splitWebBar').style.width = `${(wUsers / totalSplit) * 100}%`;
+      document.getElementById('splitConnectionsBar').style.width = `${(cUsers / totalSplit) * 100}%`;
 
       document.getElementById('kpiPending').textContent = ov.feedback.pendingOwner;
       document.getElementById('kpiAutoActed').textContent = ov.feedback.autoActed;
@@ -1075,26 +1082,30 @@
         document.getElementById('trendHoursSub').textContent = '';
         return;
       }
-      const pick = (app, key) => series[app].map((d) => d[key]);
-      const mobile = 'var(--gold)', web = 'var(--cyan)', combined = 'var(--text-muted)';
+      const pick = (app, key) => (series[app] || days.map(() => ({ [key]: 0 }))).map((d) => d[key] || 0);
+      const mobile = 'var(--gold)', web = 'var(--cyan)', connections = 'var(--emerald)', combined = 'var(--text-muted)';
 
       renderTrendChart('trendUsersChart', 'trendUsersTip', days, [
         { label: 'Combined', values: pick('all', 'users'), color: combined, dash: true },
         { label: 'Web', values: pick('web', 'users'), color: web, fill: true },
         { label: 'Mobile', values: pick('mobile', 'users'), color: mobile, fill: true },
+        { label: 'Connections', values: pick('connections', 'users'), color: connections, fill: true },
       ], (v, axis) => (axis ? String(Math.round(v)) : `${v} readers`));
 
       renderTrendChart('trendHoursChart', 'trendHoursTip', days, [
         { label: 'Combined', values: pick('all', 'hours'), color: combined, dash: true },
         { label: 'Web', values: pick('web', 'hours'), color: web, fill: true },
         { label: 'Mobile', values: pick('mobile', 'hours'), color: mobile, fill: true },
+        { label: 'Connections', values: pick('connections', 'hours'), color: connections, fill: true },
       ], (v) => fmtHours(v));
 
       const activeDays = Math.max(1, series.all.filter((d) => d.events > 0).length);
+      const connUsers = totals.connections?.newUsers || 0;
+      const connTimeMs = totals.connections?.timeMs || 0;
       document.getElementById('trendUsersSub').textContent =
-        `Peak ${totals.all.peakUsers}/day · New: Mobile ${totals.mobile.newUsers} · Web ${totals.web.newUsers}`;
+        `Peak ${totals.all.peakUsers}/day · New: Mobile ${totals.mobile.newUsers} · Web ${totals.web.newUsers} · Conn ${connUsers}`;
       document.getElementById('trendHoursSub').textContent =
-        `Mobile ${fmtDuration(totals.mobile.timeMs)} · Web ${fmtDuration(totals.web.timeMs)} · ${fmtHours(totals.all.timeMs / 3_600_000 / activeDays)}/active day`;
+        `Mobile ${fmtDuration(totals.mobile.timeMs)} · Web ${fmtDuration(totals.web.timeMs)} · Conn ${fmtDuration(connTimeMs)} · ${fmtHours(totals.all.timeMs / 3_600_000 / activeDays)}/active day`;
       const tz = trends.tzOffsetMinutes;
       document.getElementById('trendDesc').textContent =
         `Daily active readers and reading hours per app · ${fmtDay(days[0], true)} – ${fmtDay(days[days.length - 1], true)} · days in UTC${tz >= 0 ? '+' : '−'}${Math.abs(tz / 60)}.`;
@@ -1535,10 +1546,11 @@
 
     async function refreshAll() {
       try {
+        const fbAppQuery = state.app && state.app !== 'all' ? `&app=${encodeURIComponent(state.app)}` : '';
         const [health, stats, fb] = await Promise.all([
           apiFetch('/health'),
           apiFetch(`/api/dashboard/stats?app=${encodeURIComponent(state.app)}&range=${encodeURIComponent(state.range)}`),
-          apiFetch(`/api/feedback?status=${encodeURIComponent(state.feedbackFilter)}`),
+          apiFetch(`/api/feedback?status=${encodeURIComponent(state.feedbackFilter)}${fbAppQuery}`),
         ]);
 
         state.stats = stats;
@@ -1552,7 +1564,7 @@
             document.querySelectorAll('#feedbackFilterGroup .pill-btn').forEach((b) => {
               b.classList.toggle('active', b.dataset.status === 'all');
             });
-            const allFb = await apiFetch('/api/feedback?status=all');
+            const allFb = await apiFetch(`/api/feedback?status=all${fbAppQuery}`);
             state.feedbackItems = allFb.items || [];
           }
         }

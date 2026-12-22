@@ -19,6 +19,9 @@ const SUBJECTIVE_REGEX =
   /\b(redesign|restyle|change\s+the\s+(?:theme|color|palette|font|layout|order)|new\s+feature|add\s+a\s+|remove\s+the|delete\s+the|replace\s+with|make\s+it\s+look|reorganize|pricing|subscription|login|account|architecture|rewrite|overhaul|prefer|would\s+be\s+cool|maybe\s+we\s+could)\b/i;
 
 function resolveRepo(app) {
+  if (app === 'connections') {
+    return process.env.GITHUB_REPO_CONNECTIONS || 'joeyspinny/connections-bible';
+  }
   if (app === 'web') {
     return process.env.GITHUB_REPO_WEB || 'joeyspinny/SOURCES-Bible-Web';
   }

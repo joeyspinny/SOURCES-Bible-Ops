@@ -57,10 +57,11 @@ async function run() {
   await send('mobile', 'u1', now - 2 * DAY, 1_800_000);
   await send('mobile', 'u2', now - 2 * DAY, 1_800_000);
   await send('web', 'u3', now - 2 * DAY, 3_600_000);
-  // today: u1 on mobile + web (returning), new web user u4
+  // today: u1 on mobile + web (returning), new web user u4, new connections user u5
   await send('mobile', 'u1', now, 600_000);
   await send('web', 'u1', now, 600_000);
   await send('web', 'u4', now, 1_200_000);
+  await send('connections', 'u5', now, 900_000);
 
   assert.equal((await call('/api/dashboard/trends')).status, 401, 'trends must be admin-gated');
 
@@ -82,8 +83,11 @@ async function run() {
   assert.equal(at('mobile', today).newUsers, 0, 'u1 is a returning mobile user');
   assert.equal(at('web', today).users, 2);
   assert.equal(at('web', today).newUsers, 2, 'u1 + u4 are new to web');
-  assert.equal(at('all', today).users, 2, 'u1 counted once across apps');
-  assert.equal(at('all', today).newUsers, 1, 'only u4 is new overall');
+  assert.equal(at('connections', today).users, 1);
+  assert.equal(at('connections', today).newUsers, 1);
+  assert.equal(at('connections', today).hours, 0.25);
+  assert.equal(at('all', today).users, 3, 'u1 counted once across apps + u4 + u5');
+  assert.equal(at('all', today).newUsers, 2, 'u4 and u5 are new overall');
   assert.equal(at('all', dayKey(now - DAY, TZ)).users, 0, 'gaps are zero-filled');
 
   // Snapshot durability: prune old raw events, run the cron, history survives.
