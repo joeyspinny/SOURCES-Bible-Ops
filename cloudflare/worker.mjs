@@ -2757,17 +2757,41 @@ async function getContributorProfile(db, voterUid) {
   return hydrateContributorRow(row, Number(ahead?.c || 0) + 1);
 }
 
-async function getGlobalLeaderboard(db, limit = 15) {
+function formatGlobalContributorLeaderboard(pool = [], limit = 15) {
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 15));
-  const res = await db
-    .prepare(
-      `SELECT * FROM contributors
-       ORDER BY xp DESC, verifications_count DESC, updated_at ASC
-       LIMIT ?`
-    )
-    .bind(safeLimit)
-    .all();
-  return (res?.results || []).map((row, idx) => hydrateContributorRow(row, idx + 1));
+  return pool.slice(0, safeLimit).map((entry, idx) => ({
+    rank: idx + 1,
+    id: entry.id,
+    voterUid: entry.voterUid,
+    displayName: entry.displayName,
+    isAnonymous: entry.isAnonymous,
+    showOnLeaderboard: entry.showOnLeaderboard,
+    avatarUrl: entry.avatarUrl,
+    verificationsCount: entry.validations,
+    validations: entry.validations,
+    validationsCount: entry.validations,
+    proposalsCount: entry.proposalsCount,
+    confirmationsCount: entry.confirmationsCount,
+    acceptedMappings: entry.acceptedMappings,
+    acceptedFixes: entry.acceptedMappings,
+    feedbackActedOn: entry.feedbackActedOn,
+    xp: entry.xp,
+    tier: entry.tier,
+    tierLevel: entry.tier.level,
+    tierName: entry.tier.name,
+    lastCampaign: entry.lastCampaign || null,
+    updatedAt: entry.updatedAtMs || 0,
+    createdAt: entry.createdAtMs || 0,
+  }));
+}
+
+async function getGlobalContributorLeaderboard(db, limit = 15) {
+  const pool = await buildUnifiedLeaderboardPool(db);
+  return formatGlobalContributorLeaderboard(pool, limit);
+}
+
+async function getGlobalLeaderboard(db, limit = 15) {
+  return getGlobalContributorLeaderboard(db, limit);
 }
 
 function formatActivityMessage(row) {
@@ -3832,6 +3856,32 @@ const ONE_TIME_MILESTONE_KEYS = Object.keys(ENGAGEMENT_EVENT_CATALOG).filter(
   (k) => ENGAGEMENT_EVENT_CATALOG[k].oneTime
 );
 
+function computeTierLevelFromMetrics({
+  xp = 0,
+  validations = 0,
+  proposedFixes = 0,
+  acceptedMappings = 0,
+  feedbackActedOn = 0,
+} = {}) {
+  if (xp >= 900 || (acceptedMappings >= 1 && feedbackActedOn >= 1)) return 5;
+  if (xp >= 500 || acceptedMappings >= 2) return 4;
+  if (xp >= 250 || proposedFixes >= 1) return 3;
+  if (xp >= 100 || validations >= 2) return 2;
+  return 1;
+}
+
+function anonymousLeaderboardPlaceholder(id, tierName = 'Explorer') {
+  const raw = String(id || 'anon');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const shortHash = (hash >>> 0).toString(16).toUpperCase().padStart(3, '0').slice(-3);
+  const safeTier = String(tierName || 'Explorer').trim() || 'Explorer';
+  return `Anonymous ${safeTier} #${shortHash}`;
+}
+
 function computeEngagementProfile(
   events = [],
   { authUser = null, contributor = null, unreadNotifications = 0, rank = null } = {}
@@ -3860,16 +3910,13 @@ function computeEngagementProfile(
     }
   }
 
-  let tierLevel = 1;
-  if (xp >= 900 || (acceptedMappings >= 1 && feedbackActedOn >= 1)) {
-    tierLevel = 5;
-  } else if (xp >= 500 || acceptedMappings >= 2) {
-    tierLevel = 4;
-  } else if (xp >= 250 || proposedFixes >= 1) {
-    tierLevel = 3;
-  } else if (xp >= 100 || validations >= 2) {
-    tierLevel = 2;
-  }
+  const tierLevel = computeTierLevelFromMetrics({
+    xp,
+    validations,
+    proposedFixes,
+    acceptedMappings,
+    feedbackActedOn,
+  });
 
   const tier = ENGAGEMENT_TIERS[tierLevel - 1];
   const nextTier = tierLevel < 5 ? ENGAGEMENT_TIERS[tierLevel] : null;
@@ -3983,31 +4030,280 @@ async function getUnreadNotificationCount(db, { userId = null, anonUid = null } 
   return Number(row?.c || 0);
 }
 
-async function getEngagementLeaderboardRank(db, xp) {
+async function buildUnifiedLeaderboardPool(db) {
   await ensureAuthEngagementTables(db);
-  const [authAhead, guestAhead] = await Promise.all([
-    db
-      .prepare(`SELECT COUNT(*) AS c FROM auth_users WHERE show_on_leaderboard = 1 AND xp > ?`)
-      .bind(xp)
-      .first(),
+  const [authRowsRes, contribRowsRes, eventRowsRes] = await Promise.all([
+    db.prepare(`SELECT * FROM auth_users`).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT * FROM contributors`).all().catch(() => ({ results: [] })),
     db
       .prepare(
-        `SELECT COUNT(*) AS c FROM contributors c
-         WHERE c.show_on_leaderboard = 1
-           AND (c.user_id IS NULL OR c.user_id = '')
-           AND MAX(c.xp, COALESCE((SELECT SUM(e.xp) FROM engagement_events e WHERE e.actor_uid = c.voter_uid), 0)) > ?`
+        `SELECT actor_uid, user_id, event_key, xp, created_at
+         FROM engagement_events
+         ORDER BY id ASC`
       )
-      .bind(xp)
-      .first(),
+      .all()
+      .catch(() => ({ results: [] })),
   ]);
-  return Number(authAhead?.c || 0) + Number(guestAhead?.c || 0) + 1;
+
+  const authRows = authRowsRes?.results || [];
+  const contribRows = contribRowsRes?.results || [];
+  const eventRows = eventRowsRes?.results || [];
+
+  const authUserById = new Map();
+  for (const u of authRows) {
+    if (u?.id) authUserById.set(u.id, u);
+  }
+
+  const linkedContribsByUserId = new Map();
+  const unlinkedContribs = [];
+  const contribByVoterUid = new Map();
+
+  for (const c of contribRows) {
+    if (!c?.voter_uid) continue;
+    contribByVoterUid.set(c.voter_uid, c);
+    const uid = c.user_id ? String(c.user_id).trim() : '';
+    if (uid && authUserById.has(uid)) {
+      if (!linkedContribsByUserId.has(uid)) linkedContribsByUserId.set(uid, []);
+      linkedContribsByUserId.get(uid).push(c);
+    } else {
+      unlinkedContribs.push(c);
+    }
+  }
+
+  const linkedVoterToUserId = new Map();
+  for (const [uid, list] of linkedContribsByUserId.entries()) {
+    for (const c of list) {
+      linkedVoterToUserId.set(c.voter_uid, uid);
+    }
+  }
+
+  const eventsByUserId = new Map();
+  const eventsByActorUid = new Map();
+
+  for (const ev of eventRows) {
+    const evUserId = ev.user_id ? String(ev.user_id).trim() : '';
+    const evActorUid = ev.actor_uid ? String(ev.actor_uid).trim() : '';
+    const resolvedUserId =
+      (evUserId && authUserById.has(evUserId) ? evUserId : '') ||
+      (evActorUid ? linkedVoterToUserId.get(evActorUid) || '' : '');
+
+    if (resolvedUserId) {
+      if (!eventsByUserId.has(resolvedUserId)) eventsByUserId.set(resolvedUserId, []);
+      eventsByUserId.get(resolvedUserId).push(ev);
+    } else if (evActorUid) {
+      if (!eventsByActorUid.has(evActorUid)) eventsByActorUid.set(evActorUid, []);
+      eventsByActorUid.get(evActorUid).push(ev);
+    }
+  }
+
+  const pool = [];
+
+  // (a) All auth_users (show_on_leaderboard = 1 OR 0), merging linked contributors + engagement_events
+  for (const u of authRows) {
+    const linkedContribs = linkedContribsByUserId.get(u.id) || [];
+    const events = eventsByUserId.get(u.id) || [];
+    const prof = computeEngagementProfile(events, {
+      authUser: u,
+      contributor: linkedContribs[0] || null,
+    });
+
+    let contribXp = 0;
+    let contribValidations = 0;
+    let contribProposals = 0;
+    let contribConfirmations = 0;
+    let lastCampaign = null;
+    let contribUpdatedAtMs = 0;
+    let contribCreatedAtMs = 0;
+    const actorUids = new Set([`user_${u.id}`]);
+    let primaryVoterUid = null;
+
+    for (const c of linkedContribs) {
+      if (c.voter_uid) {
+        actorUids.add(c.voter_uid);
+        if (!primaryVoterUid) primaryVoterUid = c.voter_uid;
+      }
+      contribXp += Number(c.xp || 0);
+      contribValidations += Number(c.verifications_count || 0);
+      contribProposals += Number(c.proposals_count || 0);
+      contribConfirmations += Number(c.confirmations_count || 0);
+      if (!lastCampaign && c.last_campaign) lastCampaign = c.last_campaign;
+      const uMs = Number(c.updated_at || 0);
+      if (uMs > contribUpdatedAtMs) contribUpdatedAtMs = uMs;
+      const cMs = Number(c.created_at || 0);
+      if (cMs > 0 && (contribCreatedAtMs === 0 || cMs < contribCreatedAtMs)) contribCreatedAtMs = cMs;
+    }
+
+    const effectiveXp = Math.max(prof.xp, Number(u.xp || 0), contribXp);
+    const validations = Math.max(prof.counts.validations, contribValidations);
+    const proposedFixes = Math.max(prof.counts.proposedFixes, contribProposals);
+    const acceptedMappings = prof.counts.acceptedMappings;
+    const feedbackActedOn = prof.counts.feedbackActedOn;
+
+    const tierLevel = computeTierLevelFromMetrics({
+      xp: effectiveXp,
+      validations,
+      proposedFixes,
+      acceptedMappings,
+      feedbackActedOn,
+    });
+    const tier = ENGAGEMENT_TIERS[tierLevel - 1];
+
+    const optedIn = Number(u.show_on_leaderboard) === 1;
+    const sanitizedName =
+      sanitizeDisplayName(u.display_name || '') ||
+      linkedContribs.map((c) => sanitizeDisplayName(c.display_name || '')).find(Boolean) ||
+      '';
+    const isPublic = optedIn && Boolean(sanitizedName);
+    const displayName = isPublic
+      ? sanitizedName
+      : anonymousLeaderboardPlaceholder(u.id, tier.name);
+
+    const authUpdatedAtMs = u.updated_at ? Date.parse(u.updated_at) || 0 : 0;
+    const authCreatedAtMs = u.created_at ? Date.parse(u.created_at) || 0 : 0;
+    const updatedAtMs = Math.max(authUpdatedAtMs, contribUpdatedAtMs);
+
+    pool.push({
+      id: u.id,
+      userId: u.id,
+      voterUid: primaryVoterUid || u.id,
+      actorUids,
+      displayName,
+      isAnonymous: !isPublic,
+      showOnLeaderboard: isPublic,
+      avatarUrl: isPublic ? u.avatar_url || null : null,
+      xp: effectiveXp,
+      tier,
+      acceptedMappings,
+      feedbackActedOn,
+      validations,
+      proposalsCount: proposedFixes,
+      confirmationsCount: Math.max(prof.counts.validations, contribConfirmations),
+      lastCampaign,
+      updatedAtMs,
+      createdAtMs: authCreatedAtMs || contribCreatedAtMs || 0,
+    });
+  }
+
+  // (b) All unlinked contributors rows (user_id IS NULL OR user_id = ''), merging their engagement_events
+  for (const c of unlinkedContribs) {
+    const events = eventsByActorUid.get(c.voter_uid) || [];
+    const prof = computeEngagementProfile(events, { contributor: c });
+    const effectiveXp = Math.max(prof.xp, Number(c.xp || 0));
+    const validations = Math.max(prof.counts.validations, Number(c.verifications_count || 0));
+    const proposedFixes = Math.max(prof.counts.proposedFixes, Number(c.proposals_count || 0));
+    const acceptedMappings = prof.counts.acceptedMappings;
+    const feedbackActedOn = prof.counts.feedbackActedOn;
+
+    const tierLevel = computeTierLevelFromMetrics({
+      xp: effectiveXp,
+      validations,
+      proposedFixes,
+      acceptedMappings,
+      feedbackActedOn,
+    });
+    const tier = ENGAGEMENT_TIERS[tierLevel - 1];
+
+    const optedIn = Number(c.show_on_leaderboard) === 1;
+    const sanitizedName = sanitizeDisplayName(c.display_name || '');
+    const isPublic = optedIn && Boolean(sanitizedName);
+    const displayName = isPublic
+      ? sanitizedName
+      : anonymousLeaderboardPlaceholder(c.voter_uid, tier.name);
+
+    const updatedAtMs = Number(c.updated_at || 0);
+    pool.push({
+      id: `guest_${c.voter_uid}`,
+      userId: null,
+      voterUid: c.voter_uid,
+      actorUids: new Set([c.voter_uid]),
+      displayName,
+      isAnonymous: !isPublic,
+      showOnLeaderboard: isPublic,
+      avatarUrl: null,
+      xp: effectiveXp,
+      tier,
+      acceptedMappings,
+      feedbackActedOn,
+      validations,
+      proposalsCount: proposedFixes,
+      confirmationsCount: Number(c.confirmations_count || 0),
+      lastCampaign: c.last_campaign || null,
+      updatedAtMs,
+      createdAtMs: Number(c.created_at || 0),
+    });
+  }
+
+  // (c) All unlinked engagement_events actors (user_id IS NULL, actor_uid not in contributors) with total XP > 0
+  for (const [actorUid, events] of eventsByActorUid.entries()) {
+    if (contribByVoterUid.has(actorUid)) continue;
+    const prof = computeEngagementProfile(events);
+    if (prof.xp <= 0) continue;
+
+    const lastEv = events[events.length - 1];
+    const updatedAtMs = lastEv?.created_at ? Date.parse(lastEv.created_at) || 0 : 0;
+    const createdAtMs = events[0]?.created_at ? Date.parse(events[0].created_at) || 0 : 0;
+
+    pool.push({
+      id: `guest_${actorUid}`,
+      userId: null,
+      voterUid: actorUid,
+      actorUids: new Set([actorUid]),
+      displayName: anonymousLeaderboardPlaceholder(actorUid, prof.tier.name),
+      isAnonymous: true,
+      showOnLeaderboard: false,
+      avatarUrl: null,
+      xp: prof.xp,
+      tier: prof.tier,
+      acceptedMappings: prof.counts.acceptedMappings,
+      feedbackActedOn: prof.counts.feedbackActedOn,
+      validations: prof.counts.validations,
+      proposalsCount: prof.counts.proposedFixes,
+      confirmationsCount: 0,
+      lastCampaign: null,
+      updatedAtMs,
+      createdAtMs,
+    });
+  }
+
+  pool.sort(
+    (a, b) =>
+      b.xp - a.xp ||
+      b.validations - a.validations ||
+      (a.updatedAtMs || Number.MAX_SAFE_INTEGER) - (b.updatedAtMs || Number.MAX_SAFE_INTEGER) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+
+  return pool;
 }
 
-async function getEngagementProfileForActor(db, { authUser = null, anonUid = null } = {}) {
+async function getEngagementLeaderboardRank(
+  db,
+  xp,
+  { userId = null, anonUid = null, pool = null } = {}
+) {
+  const unifiedPool = pool || (await buildUnifiedLeaderboardPool(db));
+  const cleanUserId = userId ? String(userId).trim() : null;
+  const cleanAnon = anonUid ? String(anonUid).trim().slice(0, 128) : null;
+  if (cleanUserId || cleanAnon) {
+    const idx = unifiedPool.findIndex(
+      (e) =>
+        (cleanUserId && e.userId === cleanUserId) ||
+        (cleanAnon && e.actorUids.has(cleanAnon))
+    );
+    if (idx >= 0) return idx + 1;
+  }
+  let ahead = 0;
+  for (const e of unifiedPool) {
+    if (e.xp > xp) ahead += 1;
+  }
+  return ahead + 1;
+}
+
+async function getEngagementProfileForActor(db, { authUser = null, anonUid = null, pool = null } = {}) {
   await ensureAuthEngagementTables(db);
   const userId = authUser?.id || null;
   const cleanAnon = anonUid ? String(anonUid).trim().slice(0, 128) : null;
-  const [events, unreadNotifications, contributor] = await Promise.all([
+  const [events, unreadNotifications, contributor, unifiedPool] = await Promise.all([
     getEngagementEventsForActor(db, { userId, anonUid: cleanAnon }),
     getUnreadNotificationCount(db, { userId, anonUid: cleanAnon }),
     cleanAnon
@@ -4015,15 +4311,54 @@ async function getEngagementProfileForActor(db, { authUser = null, anonUid = nul
       : userId
         ? db.prepare(`SELECT * FROM contributors WHERE user_id = ? LIMIT 1`).bind(userId).first()
         : Promise.resolve(null),
+    pool ? Promise.resolve(pool) : buildUnifiedLeaderboardPool(db),
   ]);
   const preliminary = computeEngagementProfile(events, {
     authUser,
     contributor,
     unreadNotifications,
   });
-  const rank = await getEngagementLeaderboardRank(db, preliminary.xp);
+  const selfIdx =
+    userId || cleanAnon
+      ? unifiedPool.findIndex(
+          (e) =>
+            (userId && e.userId === userId) ||
+            (cleanAnon && e.actorUids.has(cleanAnon))
+        )
+      : -1;
+  const selfEntry = selfIdx >= 0 ? unifiedPool[selfIdx] : null;
+  const effectiveXp = selfEntry ? selfEntry.xp : preliminary.xp;
+  const effectiveTier = selfEntry ? selfEntry.tier : preliminary.tier;
+  const nextTier = effectiveTier.level < 5 ? ENGAGEMENT_TIERS[effectiveTier.level] : null;
+  const progressPct = nextTier
+    ? Math.max(0, Math.min(100, Math.round((effectiveXp / Math.max(1, nextTier.minXp)) * 100)))
+    : 100;
+  const tiers = ENGAGEMENT_TIERS.map((t) => ({
+    ...t,
+    unlocked: t.level <= effectiveTier.level,
+    current: t.level === effectiveTier.level,
+  }));
+  const rank =
+    selfIdx >= 0
+      ? selfIdx + 1
+      : await getEngagementLeaderboardRank(db, effectiveXp, {
+          userId,
+          anonUid: cleanAnon,
+          pool: unifiedPool,
+        });
   return {
     ...preliminary,
+    xp: effectiveXp,
+    tier: effectiveTier,
+    nextTier,
+    progressPct,
+    tiers,
+    counts: {
+      ...preliminary.counts,
+      validations: selfEntry ? selfEntry.validations : preliminary.counts.validations,
+      acceptedMappings: selfEntry ? selfEntry.acceptedMappings : preliminary.counts.acceptedMappings,
+      feedbackActedOn: selfEntry ? selfEntry.feedbackActedOn : preliminary.counts.feedbackActedOn,
+    },
     rank,
   };
 }
@@ -4395,96 +4730,80 @@ async function maybeNotifyFeedbackActedOn(db, feedbackItem, nextStatus, note = '
   });
 }
 
-async function getOptInEngagementLeaderboard(db, { authUser = null, anonUid = null, limit = 30 } = {}) {
+async function getUnifiedEngagementLeaderboard(db, { authUser = null, anonUid = null, limit = 30 } = {}) {
   await ensureAuthEngagementTables(db);
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 30));
+  const cleanAnonUid = anonUid ? String(anonUid).trim().slice(0, 128) : null;
+  const authUserId = authUser?.id || null;
 
-  const [authRowsRes, guestRowsRes] = await Promise.all([
-    db
-      .prepare(
-        `SELECT * FROM auth_users
-         WHERE show_on_leaderboard = 1
-         ORDER BY xp DESC, updated_at ASC
-         LIMIT ?`
-      )
-      .bind(safeLimit)
-      .all(),
-    db
-      .prepare(
-        `SELECT * FROM contributors
-         WHERE show_on_leaderboard = 1 AND (user_id IS NULL OR user_id = '')
-         ORDER BY MAX(xp, COALESCE((SELECT SUM(e.xp) FROM engagement_events e WHERE e.actor_uid = contributors.voter_uid), 0)) DESC, updated_at ASC
-         LIMIT ?`
-      )
-      .bind(safeLimit)
-      .all(),
-  ]);
+  const pool = await buildUnifiedLeaderboardPool(db);
+  const isEntrySelf = (entry) =>
+    Boolean(
+      (authUserId && entry.userId === authUserId) ||
+        (cleanAnonUid && entry.actorUids.has(cleanAnonUid))
+    );
 
-  const rawCandidates = [];
-
-  for (const u of authRowsRes?.results || []) {
-    const events = await getEngagementEventsForActor(db, { userId: u.id });
-    const prof = computeEngagementProfile(events, { authUser: u });
-    const effectiveXp = Math.max(prof.xp, Number(u.xp || 0));
-    rawCandidates.push({
-      id: u.id,
-      displayName: sanitizeDisplayName(u.display_name || '') || 'Scripture Scholar',
-      avatarUrl: u.avatar_url || null,
-      xp: effectiveXp,
-      tier: prof.tier,
-      acceptedMappings: prof.counts.acceptedMappings,
-      feedbackActedOn: prof.counts.feedbackActedOn,
-      validations: prof.counts.validations,
-      updatedAt: u.updated_at || '',
-    });
-  }
-
-  for (const c of guestRowsRes?.results || []) {
-    const events = await getEngagementEventsForActor(db, { anonUid: c.voter_uid });
-    const prof = computeEngagementProfile(events, { contributor: c });
-    const effectiveXp = Math.max(prof.xp, Number(c.xp || 0));
-    rawCandidates.push({
-      id: `guest_${c.voter_uid}`,
-      displayName: sanitizeDisplayName(c.display_name || '') || fallbackContributorName(c.voter_uid),
-      avatarUrl: null,
-      xp: effectiveXp,
-      tier: prof.tier,
-      acceptedMappings: prof.counts.acceptedMappings,
-      feedbackActedOn: prof.counts.feedbackActedOn,
-      validations: Math.max(prof.counts.validations, Number(c.verifications_count || 0)),
-      updatedAt: c.updated_at ? new Date(Number(c.updated_at)).toISOString() : '',
-    });
-  }
-
-  rawCandidates.sort((a, b) => b.xp - a.xp || (a.updatedAt < b.updatedAt ? -1 : 1));
-  const entries = rawCandidates.slice(0, safeLimit).map((entry, idx) => ({
+  const entries = pool.slice(0, safeLimit).map((entry, idx) => ({
     rank: idx + 1,
     id: entry.id,
     displayName: entry.displayName,
+    isAnonymous: entry.isAnonymous,
+    showOnLeaderboard: entry.showOnLeaderboard,
+    isSelf: isEntrySelf(entry),
     avatarUrl: entry.avatarUrl,
     xp: entry.xp,
     tier: entry.tier,
+    tierLevel: entry.tier.level,
+    tierName: entry.tier.name,
     acceptedMappings: entry.acceptedMappings,
+    acceptedFixes: entry.acceptedMappings,
     feedbackActedOn: entry.feedbackActedOn,
     validations: entry.validations,
+    validationsCount: entry.validations,
   }));
 
   let self = null;
-  if (authUser || anonUid) {
-    const selfProf = await getEngagementProfileForActor(db, { authUser, anonUid });
+  if (authUser || cleanAnonUid) {
+    const selfIdx = pool.findIndex(isEntrySelf);
+    const selfEntry = selfIdx >= 0 ? pool[selfIdx] : null;
+    const selfProf = await getEngagementProfileForActor(db, {
+      authUser,
+      anonUid: cleanAnonUid,
+      pool,
+    });
+    const selfXp = selfEntry ? selfEntry.xp : selfProf.xp;
+    const selfTier = selfEntry ? selfEntry.tier : selfProf.tier;
+    const selfAccepted = selfEntry ? selfEntry.acceptedMappings : selfProf.counts.acceptedMappings;
+    const selfFeedbackActedOn = selfEntry ? selfEntry.feedbackActedOn : selfProf.counts.feedbackActedOn;
+    const selfValidations = selfEntry ? selfEntry.validations : selfProf.counts.validations;
+    const selfRank = selfIdx >= 0 ? selfIdx + 1 : selfProf.rank;
+
     self = {
-      rank: selfProf.rank,
-      xp: selfProf.xp,
-      tier: selfProf.tier,
-      showOnLeaderboard: selfProf.showOnLeaderboard,
+      rank: selfRank,
+      id: selfEntry ? selfEntry.id : authUserId || (cleanAnonUid ? `guest_${cleanAnonUid}` : null),
       displayName: selfProf.displayName,
-      acceptedMappings: selfProf.counts.acceptedMappings,
-      feedbackActedOn: selfProf.counts.feedbackActedOn,
-      validations: selfProf.counts.validations,
+      isAnonymous: selfEntry ? selfEntry.isAnonymous : !selfProf.showOnLeaderboard,
+      showOnLeaderboard: selfEntry ? selfEntry.showOnLeaderboard : selfProf.showOnLeaderboard,
+      isSelf: true,
+      avatarUrl: authUser?.avatar_url || null,
+      xp: selfXp,
+      tier: selfTier,
+      tierLevel: selfTier.level,
+      tierName: selfTier.name,
+      acceptedMappings: selfAccepted,
+      acceptedFixes: selfAccepted,
+      feedbackActedOn: selfFeedbackActedOn,
+      validations: selfValidations,
+      validationsCount: selfValidations,
     };
   }
 
-  return { entries, self };
+  return {
+    entries,
+    self,
+    totalParticipants: pool.length,
+    totalOptedIn: pool.filter((e) => !e.isAnonymous).length,
+  };
 }
 
 async function sendMagicLinkEmail(env, { email, verifyUrl, displayName = null }) {
@@ -5980,6 +6299,7 @@ export default {
             .run();
         }
 
+        await invalidateValidationCaches(db, url.origin);
         const engagement = await getEngagementProfileForActor(db, {
           authUser,
           anonUid: anonUid || null,
@@ -6023,6 +6343,9 @@ export default {
           eventType: body?.eventType ? String(body.eventType) : null,
           meta: body?.meta && typeof body.meta === 'object' ? body.meta : null,
         });
+        if (result?.recorded) {
+          await invalidateValidationCaches(db, url.origin);
+        }
         return jsonResponse(request, env, 200, {
           ok: true,
           ...result,
@@ -6066,7 +6389,7 @@ export default {
           .trim()
           .slice(0, 128);
         const limit = Number.parseInt(String(url.searchParams.get('limit') || '30'), 10) || 30;
-        const leaderboard = await getOptInEngagementLeaderboard(db, {
+        const leaderboard = await getUnifiedEngagementLeaderboard(db, {
           authUser,
           anonUid: anonUid || null,
           limit,
@@ -8177,7 +8500,7 @@ export default {
         }
 
         await ensureSchema(db);
-        const [allWordsRes, allVotesRes, totalContribRow, leaderboard, activityRes] =
+        const [allWordsRes, allVotesRes, unifiedPool, activityRes] =
           await Promise.all([
             db
               .prepare(
@@ -8188,8 +8511,7 @@ export default {
               )
               .all(),
             db.prepare(`SELECT word_key, voter_uid FROM word_validation_votes`).all(),
-            db.prepare(`SELECT COUNT(*) AS c FROM contributors`).first(),
-            getGlobalLeaderboard(db, 15),
+            buildUnifiedLeaderboardPool(db),
             db
               .prepare(
                 `SELECT
@@ -8206,6 +8528,7 @@ export default {
               )
               .all(),
           ]);
+        const leaderboard = formatGlobalContributorLeaderboard(unifiedPool, 15);
 
         // Single pass over word_validations computes globalStats, poolStats,
         // wordMetaByKey (for vote attribution), and per-campaign candidate lists.
@@ -8406,7 +8729,7 @@ export default {
             totalWordsGlobal > 0
               ? Math.round(((confirmedWordsGlobal + neuralAlignedGlobal) / totalWordsGlobal) * 1000) / 10
               : 0,
-          contributorCount: Number(totalContribRow?.c || 0),
+          contributorCount: unifiedPool.length,
           totalVotes: totalVotesGlobal,
         };
 

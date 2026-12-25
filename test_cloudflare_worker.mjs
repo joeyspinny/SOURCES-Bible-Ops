@@ -1650,10 +1650,27 @@ async function runTests() {
       assert.equal(csw.confirmedWords, 2);
       assert.equal(csw.contributorCount, 2);
       assert.equal(campsJson.leaderboard.length, 2);
-      assert.equal(campsJson.leaderboard[0].displayName, 'Hannah M.');
-      assert.equal(campsJson.leaderboard[0].xp, 40);
-      assert.equal(campsJson.leaderboard[1].displayName, 'Joey S.');
+      assert.equal(campsJson.leaderboard[0].isAnonymous, true);
+      assert.ok(campsJson.leaderboard[0].displayName.startsWith('Anonymous '));
+      assert.ok(!campsJson.leaderboard[0].displayName.includes('Hannah'));
+      assert.equal(campsJson.leaderboard[0].xp, 95);
+      assert.equal(campsJson.leaderboard[1].isAnonymous, true);
+      assert.ok(campsJson.leaderboard[1].displayName.startsWith('Anonymous '));
+      assert.ok(!campsJson.leaderboard[1].displayName.includes('Joey'));
       assert.equal(campsJson.leaderboard[1].xp, 30);
+
+      // Opt Hannah in via PATCH /api/auth/profile -> real displayName now appears while Joey stays anonymous
+      await call3('/api/auth/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: { anonUid: 'u_hannah', displayName: 'Hannah M.', showOnLeaderboard: true },
+      });
+      const campsOptedRes = await call3('/api/campaigns');
+      const campsOptedJson = await campsOptedRes.json();
+      assert.equal(campsOptedJson.leaderboard[0].displayName, 'Hannah M.');
+      assert.equal(campsOptedJson.leaderboard[0].isAnonymous, false);
+      assert.equal(campsOptedJson.leaderboard[1].isAnonymous, true);
+      assert.ok(campsOptedJson.leaderboard[1].displayName.startsWith('Anonymous '));
       assert.equal(campsJson.activity.length, 4);
       assert.ok(campsJson.activity.some((a) => a.message.includes('Hannah M.')));
       assert.ok(campsJson.activity.some((a) => a.message.includes('Joey S.')));
@@ -2487,7 +2504,7 @@ async function runTests() {
       assert.equal(campAfterVoteJson.globalStats.confirmedWords, 1);
       assert.equal(campAfterVoteJson.globalStats.totalVotes, 1);
 
-      // Contributor profile update also invalidates /api/campaigns cache
+      // Contributor profile update also invalidates /api/campaigns cache (and stays anonymous until opted in)
       await call6A('/api/contributors/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2496,7 +2513,20 @@ async function runTests() {
       const campAfterProfile = await call6A('/api/campaigns');
       assert.equal(campAfterProfile.headers.get('X-Cache'), 'MISS');
       const campAfterProfileJson = await campAfterProfile.json();
-      assert.equal(campAfterProfileJson.leaderboard[0].displayName, 'Renamed Scribe');
+      assert.equal(campAfterProfileJson.leaderboard[0].isAnonymous, true);
+      assert.ok(campAfterProfileJson.leaderboard[0].displayName.startsWith('Anonymous '));
+
+      // Opt-in via PATCH /api/auth/profile invalidates /api/campaigns cache & reveals 'Renamed Scribe'
+      await call6A('/api/auth/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: { anonUid: 'u_cache_1', showOnLeaderboard: true },
+      });
+      const campAfterOptIn = await call6A('/api/campaigns');
+      assert.equal(campAfterOptIn.headers.get('X-Cache'), 'MISS');
+      const campAfterOptInJson = await campAfterOptIn.json();
+      assert.equal(campAfterOptInJson.leaderboard[0].displayName, 'Renamed Scribe');
+      assert.equal(campAfterOptInJson.leaderboard[0].isAnonymous, false);
 
       // 16. /api/dashboard/stats single-scan optimization + 120s query-param cache + feedback invalidation
       const now6 = Date.now();
@@ -3072,18 +3102,49 @@ async function runTests() {
       assert.equal(tier5Res.engagement.nextTier, null);
       assert.equal(tier5Res.engagement.progressPct, 100);
 
-      // 15h. Optional-Name Leaderboard Privacy (show_on_leaderboard = 0 NEVER leaks into public entries!)
+      // 15h. Unified Mobile + Desktop Leaderboard with Privacy-Preserving Anonymous Placeholders
       const lbHidden = await (
         await call8('/api/engagement/leaderboard', {
           headers: { Authorization: `Bearer ${googleToken}` },
         })
       ).json();
       assert.equal(lbHidden.ok, true);
-      assert.equal(lbHidden.entries.length, 0, 'Unopted users MUST NOT appear in public leaderboard');
+      assert.equal(
+        lbHidden.entries.length,
+        3,
+        'All non-opted-in auth_users (Miriam 360, David 30, Elena 0) must still appear anonymously'
+      );
+      assert.equal(lbHidden.totalParticipants, 3);
+      assert.equal(lbHidden.totalOptedIn, 0);
+      for (const entry of lbHidden.entries) {
+        assert.equal(entry.isAnonymous, true);
+        assert.equal(entry.showOnLeaderboard, false);
+        assert.equal(entry.avatarUrl, null);
+        assert.ok(entry.displayName.startsWith('Anonymous '));
+        assert.ok(!entry.displayName.includes('Miriam'));
+        assert.ok(!entry.displayName.includes('David'));
+        assert.ok(!entry.displayName.includes('Elena'));
+        assert.ok(!entry.displayName.includes('@'));
+        assert.equal(typeof entry.tierLevel, 'number');
+        assert.equal(typeof entry.tierName, 'string');
+        assert.equal(typeof entry.acceptedFixes, 'number');
+        assert.equal(typeof entry.validationsCount, 'number');
+      }
+      assert.equal(lbHidden.entries[0].isSelf, true);
+      assert.ok(lbHidden.entries[0].displayName.startsWith('Anonymous Co-Creator #'));
+      assert.equal(lbHidden.entries[0].xp, 360);
+      assert.equal(lbHidden.entries[1].isSelf, false);
+      assert.ok(lbHidden.entries[1].displayName.startsWith('Anonymous Witness #'));
+      assert.equal(lbHidden.entries[1].xp, 30);
       assert.ok(lbHidden.self);
+      assert.equal(lbHidden.self.rank, 1);
       assert.equal(lbHidden.self.xp, 360);
       assert.equal(lbHidden.self.tier.name, 'Co-Creator');
+      assert.equal(lbHidden.self.tierLevel, 5);
+      assert.equal(lbHidden.self.tierName, 'Co-Creator');
       assert.equal(lbHidden.self.showOnLeaderboard, false);
+      assert.equal(lbHidden.self.isAnonymous, true);
+      assert.equal(lbHidden.self.isSelf, true);
 
       // Opt Miriam in via PATCH /api/auth/profile
       const optInRes = await (
@@ -3112,20 +3173,118 @@ async function runTests() {
         body: { anonUid: 'guest_optin_1', displayName: 'Guest Naomi', showOnLeaderboard: true },
       });
 
+      // Add an unlinked private contributors row (show_on_leaderboard = 0, must NOT leak real name)
+      await call8('/api/contributors/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { voterUid: 'anon_contrib_private', displayName: 'Hidden Contributor' },
+      });
+      await call8('/api/engagement/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { anonUid: 'anon_contrib_private', eventKey: 'propose_mapping_fix' },
+      });
+
+      // Add an unlinked engagement_events-only actor (no contributors or auth_users row, XP > 0)
+      await call8('/api/engagement/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { anonUid: 'events_only_actor_1', eventKey: 'read_5_minutes' },
+      });
+
+      // Link a contributors row to David (auth_users) and verify zero double-counting / duplicate row
+      const davidLinkedContribTs = Date.now();
+      db8.sqlite
+        .prepare(
+          `INSERT INTO contributors (
+            voter_uid, display_name, verifications_count, proposals_count, confirmations_count,
+            xp, show_on_leaderboard, user_id, last_campaign, updated_at, created_at
+          ) VALUES (?, ?, 2, 0, 1, 20, 0, ?, 'finish-jonah', ?, ?)`
+        )
+        .run('anon_gh_1', 'David Scribe', ghMe.user.id, davidLinkedContribTs, davidLinkedContribTs);
+
       const lbVisible = await (
         await call8('/api/engagement/leaderboard?anonUid=anon_gh_1', {
           headers: { Authorization: `Bearer ${ghToken}` },
         })
       ).json();
-      assert.equal(lbVisible.entries.length, 2);
-      assert.equal(lbVisible.entries[0].displayName, 'Scholar Miriam');
-      assert.equal(lbVisible.entries[0].xp, 360);
-      assert.equal(lbVisible.entries[1].displayName, 'Guest Naomi');
-      assert.equal(lbVisible.entries[1].xp, 15);
-      // David (opted out) is still excluded from entries, but sees private self!
+      assert.equal(lbVisible.ok, true);
+      assert.equal(lbVisible.totalParticipants, 6, 'Miriam + David(merged) + privateContrib(30) + eventsOnly(25) + Naomi(15) + Elena(0)');
+      assert.equal(lbVisible.totalOptedIn, 2, 'Scholar Miriam and Guest Naomi');
+      assert.equal(lbVisible.entries.length, 6);
+
+      // Opted-in users show real displayName + isAnonymous: false
+      const miriamEntry = lbVisible.entries.find((e) => e.displayName === 'Scholar Miriam');
+      assert.ok(miriamEntry);
+      assert.equal(miriamEntry.rank, 1);
+      assert.equal(miriamEntry.xp, 360);
+      assert.equal(miriamEntry.isAnonymous, false);
+      assert.equal(miriamEntry.showOnLeaderboard, true);
+      assert.equal(miriamEntry.avatarUrl, 'https://example.com/miriam.png');
+      assert.equal(miriamEntry.tierLevel, 5);
+      assert.equal(miriamEntry.tierName, 'Co-Creator');
+      assert.equal(miriamEntry.acceptedFixes, miriamEntry.acceptedMappings);
+      assert.equal(miriamEntry.validationsCount, miriamEntry.validations);
+
+      const naomiEntry = lbVisible.entries.find((e) => e.displayName === 'Guest Naomi');
+      assert.ok(naomiEntry);
+      assert.equal(naomiEntry.xp, 15);
+      assert.equal(naomiEntry.isAnonymous, false);
+      assert.equal(naomiEntry.showOnLeaderboard, true);
+
+      // Non-opted-in users (David, Hidden Contributor, events_only_actor_1, Elena) NEVER expose real names/emails
       assert.ok(lbVisible.entries.every((e) => e.displayName !== 'David Scribe'));
+      assert.ok(lbVisible.entries.every((e) => e.displayName !== 'Hidden Contributor'));
+      assert.ok(lbVisible.entries.every((e) => e.displayName !== 'Elena R.'));
+      assert.ok(lbVisible.entries.every((e) => !e.displayName.includes('@')));
+
+      // David appears ONCE (auth_users + linked contributors merged without double-counting) and has isSelf: true
+      const davidMatches = lbVisible.entries.filter((e) => e.id === ghMe.user.id);
+      assert.equal(davidMatches.length, 1);
+      const davidEntry = davidMatches[0];
+      assert.equal(davidEntry.isSelf, true);
+      assert.equal(davidEntry.isAnonymous, true);
+      assert.equal(davidEntry.showOnLeaderboard, false);
+      assert.equal(davidEntry.avatarUrl, null);
+      assert.equal(davidEntry.xp, 30);
+      assert.ok(davidEntry.displayName.startsWith('Anonymous Witness #'));
+
+      // Self matches unified rank across leaderboard and /api/engagement/me
       assert.equal(lbVisible.self.displayName, 'David Scribe');
       assert.equal(lbVisible.self.showOnLeaderboard, false);
+      assert.equal(lbVisible.self.isAnonymous, true);
+      assert.equal(lbVisible.self.rank, davidEntry.rank);
+      const davidMe = await (
+        await call8('/api/engagement/me?anonUid=anon_gh_1', {
+          headers: { Authorization: `Bearer ${ghToken}` },
+        })
+      ).json();
+      assert.equal(davidMe.engagement.rank, davidEntry.rank);
+
+      // Anonymous caller (events_only_actor_1) also gets accurate isSelf and unified rank
+      const lbAnonSelf = await (
+        await call8('/api/engagement/leaderboard?anonUid=events_only_actor_1')
+      ).json();
+      const eventsOnlyEntry = lbAnonSelf.entries.find((e) => e.id === 'guest_events_only_actor_1');
+      assert.ok(eventsOnlyEntry);
+      assert.equal(eventsOnlyEntry.isSelf, true);
+      assert.equal(eventsOnlyEntry.isAnonymous, true);
+      assert.ok(eventsOnlyEntry.displayName.startsWith('Anonymous Explorer #'));
+      assert.equal(eventsOnlyEntry.xp, 25);
+      assert.equal(lbAnonSelf.self.rank, eventsOnlyEntry.rank);
+
+      // CampaignHub GET /api/campaigns .leaderboard reflects the exact same unified community & privacy rules
+      const campUnifiedLb = await (await call8('/api/campaigns')).json();
+      assert.equal(campUnifiedLb.leaderboard.length, 6);
+      assert.equal(campUnifiedLb.leaderboard[0].displayName, 'Scholar Miriam');
+      assert.equal(campUnifiedLb.leaderboard[0].isAnonymous, false);
+      assert.ok(campUnifiedLb.leaderboard.every((e) => e.displayName !== 'David Scribe'));
+      assert.ok(campUnifiedLb.leaderboard.every((e) => e.displayName !== 'Hidden Contributor'));
+      assert.ok(
+        campUnifiedLb.leaderboard.some(
+          (e) => e.isAnonymous === true && e.displayName.startsWith('Anonymous ')
+        )
+      );
 
       // 15i. Automatic Notification Triggers:
       // 1) POST /api/validations/vote: Proposer proposes fix -> 2nd witness confirms -> promoted === true -> proposer gets mapping_accepted (+50 XP) + notification!
