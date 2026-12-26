@@ -206,6 +206,104 @@ async function runTests() {
 
     if (url.includes('api.github.com')) {
       githubCalls.push({ method: init.method || 'POST', url, body: parsedBody });
+      if (url.includes('mock-ratelimit.api.github.com')) {
+        return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/pulls')) {
+        if (url.includes('SOURCES-Bible-Web')) {
+          return new Response(
+            JSON.stringify([
+              {
+                number: 15,
+                title: 'perf: add client TTL cache, request dedup, and bounded polling for ops API',
+                body: 'Live PR #15 summary from GitHub.',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Web/pull/15',
+                merged_at: '2026-12-19T01:43:43Z',
+                merge_commit_sha: '04366c1abcdef123456',
+              },
+              {
+                number: 14,
+                title: 'Closed unmerged draft PR',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Web/pull/14',
+                merged_at: null,
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('SOURCES-Bible-Mobile')) {
+          return new Response(
+            JSON.stringify([
+              {
+                number: 21,
+                title: 'perf: add client TTL cache, request dedup, and write invalidation for ops API',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Mobile/pull/21',
+                merged_at: '2026-12-19T01:43:46Z',
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('SOURCES-Bible-Ops')) {
+          return new Response(
+            JSON.stringify([
+              {
+                number: 3,
+                title: 'perf: eliminate remaining D1 scans in getHealthStats and getUsageTrends',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Ops/pull/3',
+                merged_at: '2026-12-19T06:08:27Z',
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/commits')) {
+        if (url.includes('SOURCES-Bible-Web')) {
+          return new Response(
+            JSON.stringify([
+              {
+                sha: '8ba40a611223344556677889900aabbccddeeff0',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/8ba40a6',
+                commit: {
+                  message:
+                    'Fix English/Spanish language persistence & Brave browser intro toggle\n\nEnsure English defaults cleanly and Brave browser toggle stays visible.',
+                  author: { date: '2026-12-26T16:10:00Z' },
+                },
+              },
+              {
+                sha: 'deadbeef00001111222233334444555566667777',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/deadbee',
+                parents: [{ sha: '111' }, { sha: '222' }],
+                commit: {
+                  message: 'Merge pull request #15 from joeyspinny/perf-cache',
+                  author: { date: '2026-12-19T01:43:44Z' },
+                },
+              },
+              {
+                sha: '04366c1abcdef1234567890abcdef12345678901',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/04366c1',
+                commit: {
+                  message: 'perf: add client-side ops cache, request deduplication (#15)',
+                  author: { date: '2026-12-19T01:43:42Z' },
+                },
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.endsWith('/issues')) {
         return new Response(
           JSON.stringify({
@@ -3619,15 +3717,22 @@ async function runTests() {
       });
       assert.equal(resolveMiriamFb.status, 200);
 
-      // Verify GET /api/improvements/feed volume stats, items, filters, and STRICT attribution privacy
+      // Verify GET /api/improvements/feed volume stats, items, filters, sorting, GitHub PR/commit merge, and STRICT attribution privacy
+      const ghCallsBeforeFeed = githubCalls.filter(
+        (c) => c.url.includes('/pulls') || c.url.includes('/commits')
+      ).length;
       const feedAllRes = await call8('/api/improvements/feed?anonUid=anon_liker_1&filter=all&limit=40');
       assert.equal(feedAllRes.status, 200);
       const feedAll = await feedAllRes.json();
       assert.equal(feedAll.ok, true);
       assert.equal(feedAll.filter, 'all');
+      assert.equal(feedAll.sort, 'newest');
+      assert.equal(feedAll.highlightedItemId, null);
       assert.equal(feedAll.stats.mappingsVerified, 2, '1 validated word_validations + 1 distinct accepted bbox_fixes');
       assert.equal(feedAll.stats.mappingsProposed, 2, '2 proposed word_validations awaiting 2nd witness');
       assert.equal(feedAll.stats.feedbackShipped, 6, '2 resolved feedback items + 4 curated app releases');
+      assert.equal(feedAll.stats.pullRequestsShipped, 6, '5 fallback merged PRs + live Ops PR #3');
+      assert.equal(feedAll.stats.totalAppChanges, 17, '6 feedback/releases + 11 merged GitHub PRs/commits');
       assert.equal(feedAll.stats.totalLikes, 0);
       assert.ok(
         feedAll.nextReviewDeepLink &&
@@ -3641,6 +3746,86 @@ async function runTests() {
         'nextReviewDeepLink should point directly to newest proposed verse+ms+wi without campaign='
       );
 
+      // Verify GitHub PR & Commit deduplication + live merge + structured fields
+      assert.equal(
+        feedAll.items.some((it) => it.id === 'pr:web:14'),
+        false,
+        'Unmerged closed PR #14 must NOT appear'
+      );
+      assert.equal(
+        feedAll.items.some((it) => it.id === 'commit:web:deadbee'),
+        false,
+        'Raw merge commit for PR #15 must be deduplicated'
+      );
+      assert.equal(
+        feedAll.items.some((it) => it.id === 'commit:web:04366c1'),
+        false,
+        'Squash-merge commit (#15) must be deduplicated when PR #15 is present'
+      );
+      const braveFixItem = feedAll.items.find((it) => it.id === 'commit:web:8ba40a6');
+      assert.ok(braveFixItem, 'commit:web:8ba40a6 must be present in feed');
+      assert.equal(braveFixItem.category, 'app');
+      assert.equal(braveFixItem.kind, 'app_commit');
+      assert.equal(braveFixItem.repoName, 'Web');
+      assert.equal(braveFixItem.commitSha, '8ba40a6');
+      assert.equal(braveFixItem.prNumber, null);
+      assert.equal(braveFixItem.githubUrl, 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/8ba40a6');
+      assert.equal(braveFixItem.itemDeepLink, '?improvements=1&item=commit%3Aweb%3A8ba40a6');
+      assert.ok(braveFixItem.summary.includes('Brave browser toggle'));
+
+      const opsPrItem = feedAll.items.find((it) => it.id === 'pr:ops:3');
+      assert.ok(opsPrItem, 'Live merged PR #3 from SOURCES-Bible-Ops must appear');
+      assert.equal(opsPrItem.category, 'app');
+      assert.equal(opsPrItem.kind, 'pull_request');
+      assert.equal(opsPrItem.repoName, 'Ops');
+      assert.equal(opsPrItem.prNumber, 3);
+      assert.equal(opsPrItem.githubUrl, 'https://github.com/joeyspinny/SOURCES-Bible-Ops/pull/3');
+      assert.equal(opsPrItem.itemDeepLink, '?improvements=1&item=pr%3Aops%3A3');
+
+      for (const reqId of [
+        'commit:web:8ba40a6',
+        'commit:web:d74a25b',
+        'commit:web:c3eed45',
+        'commit:web:a44bacb',
+        'commit:web:fb0b026',
+        'pr:web:15',
+        'pr:web:13',
+        'pr:web:9',
+        'pr:mobile:21',
+        'pr:mobile:20',
+      ]) {
+        const found = feedAll.items.find((it) => it.id === reqId);
+        assert.ok(found, `Expected fallback/live GitHub item ${reqId} to be present`);
+        assert.equal(found.category, 'app');
+        assert.ok(found.githubUrl && found.githubUrl.startsWith('https://github.com/joeyspinny/'));
+        assert.equal(found.itemDeepLink, `?improvements=1&item=${encodeURIComponent(reqId)}`);
+      }
+
+      // Verify 5-minute memory cache prevents duplicate GitHub API calls on subsequent feed reads
+      const ghCallsAfterFirstFeed = githubCalls.filter(
+        (c) => c.url.includes('/pulls') || c.url.includes('/commits')
+      ).length;
+      assert.equal(ghCallsAfterFirstFeed - ghCallsBeforeFeed, 6, 'First fetch queries 2 endpoints x 3 repos');
+      await call8('/api/improvements/feed?filter=app');
+      const ghCallsAfterSecondFeed = githubCalls.filter(
+        (c) => c.url.includes('/pulls') || c.url.includes('/commits')
+      ).length;
+      assert.equal(ghCallsAfterSecondFeed, ghCallsAfterFirstFeed, 'Subsequent feed call uses 5-min cache');
+
+      // Verify static fallback resilience when GitHub returns 403 rate limit
+      const fallbackFeedRes = await call8(
+        '/api/improvements/feed?filter=app&item=commit:web:8ba40a6',
+        {},
+        { ...envOAuth, DB: db8, GITHUB_API_BASE: 'https://mock-ratelimit.api.github.com' }
+      );
+      assert.equal(fallbackFeedRes.status, 200);
+      const fallbackFeed = await fallbackFeedRes.json();
+      assert.equal(fallbackFeed.ok, true);
+      assert.equal(fallbackFeed.highlightedItemId, 'commit:web:8ba40a6');
+      assert.ok(fallbackFeed.items.some((it) => it.id === 'commit:web:8ba40a6'));
+      assert.ok(fallbackFeed.items.some((it) => it.id === 'pr:web:15'));
+      assert.ok(fallbackFeed.items.some((it) => it.id === 'pr:mobile:20'));
+
       // Verify 4 curated app_release items are present with SOURCES Team public attribution and no advent-nativity
       const releaseItems = feedAll.items.filter((it) => it.kind === 'app_release');
       assert.equal(releaseItems.length, 4);
@@ -3651,7 +3836,9 @@ async function runTests() {
         releaseItems.every(
           (it) =>
             !String(it.deepLink || '').includes('advent-nativity') &&
-            !String(it.campaignSlug || '').includes('advent-nativity')
+            !String(it.campaignSlug || '').includes('advent-nativity') &&
+            it.category === 'app' &&
+            it.itemDeepLink === `?improvements=1&item=${encodeURIComponent(it.id)}`
         )
       );
 
@@ -3660,6 +3847,7 @@ async function runTests() {
       const privPropItem = feedAll.items.find((it) => it.id === 'val:1qisa-a:isaiah:9:6:1');
       assert.ok(privPropItem, 'Private proposed mapping must appear in feed');
       assert.equal(privPropItem.kind, 'mapping_proposed');
+      assert.equal(privPropItem.category, 'mapping');
       assert.equal(privPropItem.needsSecondWitness, true);
       assert.equal(privPropItem.authorName, null, 'Opted-out proposer name must NEVER leak');
       assert.equal(privPropItem.authorIsPublic, false);
@@ -3669,6 +3857,7 @@ async function runTests() {
       assert.equal(privPropItem.manuscriptId, '1qisa-a');
       assert.equal(privPropItem.wordIndex, 1);
       assert.equal(privPropItem.deepLink, '?book=isaiah&chapter=9&verse=6&ms=1qisa-a&wi=1');
+      assert.equal(privPropItem.itemDeepLink, '?improvements=1&item=val%3A1qisa-a%3Aisaiah%3A9%3A6%3A1');
       assert.ok(
         privPropItem.reviewDeepLink.includes('book=isaiah&chapter=9&verse=6&ms=1qisa-a&wi=1&review=1')
       );
@@ -3686,6 +3875,7 @@ async function runTests() {
       );
       assert.equal(allMappingItems.length, 4);
       for (const mp of allMappingItems) {
+        assert.equal(mp.category, 'mapping');
         assert.ok(mp.bookSlug, 'mapping item must include bookSlug');
         assert.ok(Number.isInteger(mp.chapter), 'mapping item must include chapter');
         assert.ok(Number.isInteger(mp.verse), 'mapping item must include verse');
@@ -3750,6 +3940,7 @@ async function runTests() {
       const davidFbFeedItem = feedAll.items.find((it) => it.id === `fb:${davidFbJson.item.id}`);
       assert.ok(davidFbFeedItem);
       assert.equal(davidFbFeedItem.kind, 'feedback_shipped');
+      assert.equal(davidFbFeedItem.category, 'app');
       assert.equal(davidFbFeedItem.authorName, null, 'Opted-out auth user name must NEVER leak');
       assert.equal(davidFbFeedItem.authorIsPublic, false);
 
@@ -3757,11 +3948,12 @@ async function runTests() {
       const miriamFbFeedItem = feedAll.items.find((it) => it.id === `fb:${miriamFbJson.item.id}`);
       assert.ok(miriamFbFeedItem);
       assert.equal(miriamFbFeedItem.kind, 'feedback_shipped');
+      assert.equal(miriamFbFeedItem.category, 'app');
       assert.equal(miriamFbFeedItem.authorName, 'Scholar Miriam');
       assert.equal(miriamFbFeedItem.authorIsPublic, true);
       assert.ok(miriamFbFeedItem.summary.includes('Shipped keyboard witness switcher'));
 
-      // Filter checks: needs_review, mappings, product
+      // Filter checks: needs_review, mappings, app (and legacy product alias)
       const feedNeedsReview = await (
         await call8('/api/improvements/feed?filter=needs_review')
       ).json();
@@ -3774,19 +3966,53 @@ async function runTests() {
       assert.equal(feedMappings.items.length, 4);
       assert.ok(
         feedMappings.items.every(
-          (it) => it.kind === 'mapping_proposed' || it.kind === 'mapping_shipped'
+          (it) =>
+            it.category === 'mapping' &&
+            (it.kind === 'mapping_proposed' || it.kind === 'mapping_shipped')
         )
       );
 
-      const feedProduct = await (
-        await call8('/api/improvements/feed?filter=product')
+      const feedApp = await (
+        await call8('/api/improvements/feed?filter=app')
       ).json();
-      assert.equal(feedProduct.items.length, 6);
+      assert.equal(feedApp.filter, 'app');
+      assert.equal(feedApp.items.length, 17);
       assert.ok(
-        feedProduct.items.every(
-          (it) => it.kind === 'feedback_shipped' || it.kind === 'app_release'
+        feedApp.items.every(
+          (it) =>
+            it.category === 'app' &&
+            ['feedback_shipped', 'app_release', 'pull_request', 'app_commit'].includes(it.kind)
         )
       );
+
+      const feedProductAlias = await (
+        await call8('/api/improvements/feed?filter=product')
+      ).json();
+      assert.equal(feedProductAlias.filter, 'app');
+      assert.equal(feedProductAlias.items.length, 17);
+
+      // Exact item deep-link lookup: item=commit:web:8ba40a6 must be included even when limit=1 or sort=most_liked
+      const exactLookupRes = await (
+        await call8('/api/improvements/feed?filter=app&sort=newest&item=commit:web:8ba40a6&limit=1')
+      ).json();
+      assert.equal(exactLookupRes.highlightedItemId, 'commit:web:8ba40a6');
+      assert.equal(exactLookupRes.items.length, 1);
+      assert.equal(exactLookupRes.items[0].id, 'commit:web:8ba40a6');
+      assert.equal(
+        exactLookupRes.items[0].githubUrl,
+        'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/8ba40a6'
+      );
+      assert.equal(
+        exactLookupRes.items[0].itemDeepLink,
+        '?improvements=1&item=commit%3Aweb%3A8ba40a6'
+      );
+
+      // Even when limit=1 and sort puts another item first, item=pr:mobile:20 is guaranteed in items[]
+      const exactCutOffLookupRes = await (
+        await call8('/api/improvements/feed?filter=all&limit=1&item=pr:mobile:20')
+      ).json();
+      assert.equal(exactCutOffLookupRes.highlightedItemId, 'pr:mobile:20');
+      assert.ok(exactCutOffLookupRes.items.some((it) => it.id === 'pr:mobile:20'));
 
       // POST /api/improvements/like validation & toggle ON/OFF
       const badLikeEmpty = await call8('/api/improvements/like', {
@@ -3847,11 +4073,39 @@ async function runTests() {
       );
       assert.ok(!likeProposedOn.suggestedReviewDeepLink.includes('campaign='));
 
-      // Verify feed reflects totalLikes = 2 and likedByMe for anon_liker_1 (and false for another caller)
+      // Like pr:web:15 from two distinct actors (2 likes) to test sort=most_liked
+      await call8('/api/improvements/like', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { itemId: 'pr:web:15', anonUid: 'anon_liker_1' },
+      });
+      await call8('/api/improvements/like', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { itemId: 'pr:web:15', anonUid: 'anon_liker_2' },
+      });
+
+      const feedMostLiked = await (
+        await call8('/api/improvements/feed?filter=all&sort=most_liked&limit=40')
+      ).json();
+      assert.equal(feedMostLiked.sort, 'most_liked');
+      assert.equal(feedMostLiked.items[0].id, 'pr:web:15');
+      assert.equal(feedMostLiked.items[0].likeCount, 2);
+      assert.ok(feedMostLiked.items[1].likeCount >= 1);
+
+      const feedSortNeedsReview = await (
+        await call8('/api/improvements/feed?filter=all&sort=needs_review&limit=40')
+      ).json();
+      assert.equal(feedSortNeedsReview.sort, 'needs_review');
+      assert.equal(feedSortNeedsReview.items[0].needsSecondWitness, true);
+      assert.equal(feedSortNeedsReview.items[1].needsSecondWitness, true);
+      assert.equal(feedSortNeedsReview.items[2].needsSecondWitness, false);
+
+      // Verify feed reflects totalLikes = 4 and likedByMe for anon_liker_1 (and false for another caller)
       const feedAfterLikes = await (
         await call8('/api/improvements/feed?anonUid=anon_liker_1')
       ).json();
-      assert.equal(feedAfterLikes.stats.totalLikes, 2);
+      assert.equal(feedAfterLikes.stats.totalLikes, 4);
       assert.equal(
         feedAfterLikes.items.find((it) => it.id === 'rel:codex-continuous-reader')?.likedByMe,
         true
@@ -3887,7 +4141,7 @@ async function runTests() {
       const feedAfterUnlike = await (
         await call8('/api/improvements/feed?anonUid=anon_liker_1')
       ).json();
-      assert.equal(feedAfterUnlike.stats.totalLikes, 1);
+      assert.equal(feedAfterUnlike.stats.totalLikes, 3);
       assert.equal(
         feedAfterUnlike.items.find((it) => it.id === 'rel:codex-continuous-reader')?.likedByMe,
         false

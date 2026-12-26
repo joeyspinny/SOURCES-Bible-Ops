@@ -4956,6 +4956,410 @@ const CURATED_APP_RELEASES = [
   },
 ];
 
+const GITHUB_APP_REPOS = [
+  { slug: 'joeyspinny/SOURCES-Bible-Web', key: 'web', repoName: 'Web' },
+  { slug: 'joeyspinny/SOURCES-Bible-Mobile', key: 'mobile', repoName: 'Mobile' },
+  { slug: 'joeyspinny/SOURCES-Bible-Ops', key: 'ops', repoName: 'Ops' },
+];
+
+const GITHUB_APP_CHANGES_CACHE_TTL_MS = 5 * 60 * 1000;
+const GITHUB_APP_CHANGES_CACHE_TTL_SEC = 300;
+const GITHUB_FETCH_TIMEOUT_MS = 4000;
+const githubAppChangesMemoryCache = new Map();
+const githubAppChangesInflight = new Map();
+
+const STATIC_GITHUB_APP_CHANGES = [
+  {
+    id: 'commit:web:8ba40a6',
+    kind: 'app_commit',
+    category: 'app',
+    title: 'Fix English/Spanish language persistence & Brave browser intro toggle',
+    summary:
+      'Detect browser language defaulting cleanly to English, persist EN/ES selection reliably, and show the language toggle in the intro overlay and header.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/8ba40a6',
+    prNumber: null,
+    commitSha: '8ba40a6',
+    repoName: 'Web',
+    createdAt: '2026-12-26T16:10:00Z',
+  },
+  {
+    id: 'commit:web:d74a25b',
+    kind: 'app_commit',
+    category: 'app',
+    title: 'Unified Desktop + Mobile Leaderboard with anonymous placeholders',
+    summary:
+      'Combine Desktop and Mobile contributor standings into a unified leaderboard while keeping non-opted-in members anonymous.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/d74a25b',
+    prNumber: null,
+    commitSha: 'd74a25b',
+    repoName: 'Web',
+    createdAt: '2026-12-25T16:50:44Z',
+  },
+  {
+    id: 'commit:web:c3eed45',
+    kind: 'app_commit',
+    category: 'app',
+    title: 'Exact-verse 2nd-witness deep links & community review focus',
+    summary:
+      'Jump directly from community notifications and feed cards to the exact proposed verse, manuscript witness, and word box.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/c3eed45',
+    prNumber: null,
+    commitSha: 'c3eed45',
+    repoName: 'Web',
+    createdAt: '2026-12-20T22:04:02Z',
+  },
+  {
+    id: 'commit:web:a44bacb',
+    kind: 'app_commit',
+    category: 'app',
+    title: 'Optional OAuth sign-in, 5-tier Co-Creator ladder & notifications',
+    summary:
+      'Add optional Google, GitHub, and email magic-link sign-in, 5 scholarly contribution tiers from Explorer to Co-Creator, and live notifications.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/a44bacb',
+    prNumber: null,
+    commitSha: 'a44bacb',
+    repoName: 'Web',
+    createdAt: '2026-12-20T16:43:23Z',
+  },
+  {
+    id: 'commit:web:fb0b026',
+    kind: 'app_commit',
+    category: 'app',
+    title: 'Source-First Continuous Codex Reader (Vaticanus, Sinaiticus, Leningrad)',
+    summary:
+      'Scroll continuously through ancient uncial codices with synchronized word highlighting across Vaticanus, Sinaiticus, and Leningrad Codex.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/commit/fb0b026',
+    prNumber: null,
+    commitSha: 'fb0b026',
+    repoName: 'Web',
+    createdAt: '2026-12-19T04:25:34Z',
+  },
+  {
+    id: 'pr:web:15',
+    kind: 'pull_request',
+    category: 'app',
+    title: 'PR #15: Client TTL cache, request dedup, and bounded polling',
+    summary:
+      'Cut redundant ops API calls with client-side TTL caching, in-flight request deduplication, and bounded polling.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/pull/15',
+    prNumber: 15,
+    commitSha: '04366c1',
+    repoName: 'Web',
+    createdAt: '2026-12-19T01:43:43Z',
+  },
+  {
+    id: 'pr:web:13',
+    kind: 'pull_request',
+    category: 'app',
+    title: 'PR #13: Spanish translations + EN/ES language switcher',
+    summary:
+      'Ship complete Spanish Bible translations, Strongs lexicon shards, and an instant English/Spanish language switcher.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/pull/13',
+    prNumber: 13,
+    commitSha: null,
+    repoName: 'Web',
+    createdAt: '2026-12-19T00:47:35Z',
+  },
+  {
+    id: 'pr:web:9',
+    kind: 'pull_request',
+    category: 'app',
+    title: 'PR #9: Scripture Pixels v1.1.0 word-level ink alignment flywheel',
+    summary:
+      'Integrate word-level manuscript ink alignment boxes and the community 2nd-witness verification flywheel.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Web/pull/9',
+    prNumber: 9,
+    commitSha: null,
+    repoName: 'Web',
+    createdAt: '2026-12-14T20:29:13Z',
+  },
+  {
+    id: 'pr:mobile:21',
+    kind: 'pull_request',
+    category: 'app',
+    title: 'PR #21: Mobile client TTL cache & write invalidation',
+    summary:
+      'Add client-side TTL cache, request deduplication, and automatic write invalidation across Mobile ops endpoints.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Mobile/pull/21',
+    prNumber: 21,
+    commitSha: null,
+    repoName: 'Mobile',
+    createdAt: '2026-12-19T01:43:46Z',
+  },
+  {
+    id: 'pr:mobile:20',
+    kind: 'pull_request',
+    category: 'app',
+    title: 'PR #20: Upgrade all 66 Bible books (599,004 boxes) to Kraken Neural CTC',
+    summary:
+      'Upgrade manuscript word-box alignments across all 66 Bible books (599,004 boxes) to Kraken Neural CTC.',
+    githubUrl: 'https://github.com/joeyspinny/SOURCES-Bible-Mobile/pull/20',
+    prNumber: 20,
+    commitSha: null,
+    repoName: 'Mobile',
+    createdAt: '2026-12-14T20:29:19Z',
+  },
+];
+
+function buildItemDeepLink(id) {
+  return `?improvements=1&item=${encodeURIComponent(String(id || ''))}`;
+}
+
+function summarizeGithubText(rawText, fallbackText, maxLen = 220) {
+  const cleaned = String(rawText || '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((line) => line.replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '').trim())
+    .filter((line) => line && !line.startsWith('```') && !line.startsWith('---'))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chosen = cleaned || fallbackText;
+  return chosen.length > maxLen ? `${chosen.slice(0, maxLen - 1).trimEnd()}…` : chosen;
+}
+
+function normalizeGithubFeedItem(raw) {
+  const id = String(raw.id || '').trim();
+  const kind = raw.kind === 'pull_request' ? 'pull_request' : 'app_commit';
+  return {
+    id,
+    kind,
+    category: 'app',
+    title: String(raw.title || '').trim().slice(0, 180) || 'App Update',
+    summary: String(raw.summary || '').trim().slice(0, 240),
+    bookId: null,
+    bookSlug: null,
+    bookName: null,
+    chapter: null,
+    verse: null,
+    verseRef: null,
+    manuscriptId: null,
+    manuscriptName: null,
+    wordIndex: null,
+    wordText: null,
+    campaignSlug: null,
+    needsSecondWitness: false,
+    deepLink: null,
+    reviewDeepLink: null,
+    itemDeepLink: buildItemDeepLink(id),
+    githubUrl: raw.githubUrl ? String(raw.githubUrl) : null,
+    prNumber: Number.isInteger(raw.prNumber) ? raw.prNumber : null,
+    commitSha: raw.commitSha ? String(raw.commitSha) : null,
+    repoName: raw.repoName || null,
+    authorName: 'SOURCES Team',
+    authorIsPublic: true,
+    likeCount: 0,
+    likedByMe: false,
+    createdAt: raw.createdAt || new Date().toISOString(),
+  };
+}
+
+function mergeGithubChangesWithFallback(liveItems) {
+  const byId = new Map();
+  for (const item of STATIC_GITHUB_APP_CHANGES) {
+    byId.set(item.id, normalizeGithubFeedItem(item));
+  }
+  for (const live of liveItems || []) {
+    if (!live || !live.id) continue;
+    const norm = normalizeGithubFeedItem(live);
+    const existing = byId.get(norm.id);
+    if (existing) {
+      const hasRichLiveSummary =
+        norm.summary &&
+        !norm.summary.startsWith('Shipped on main (') &&
+        !norm.summary.startsWith('Merged pull request #');
+      byId.set(norm.id, {
+        ...existing,
+        ...norm,
+        summary: hasRichLiveSummary ? norm.summary : existing.summary,
+      });
+    } else {
+      byId.set(norm.id, norm);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+async function fetchGithubJsonWithTimeout(url, headers, timeoutMs = GITHUB_FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchGithubAppChanges(env) {
+  const apiBase = String(env?.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
+  const memKey = `${apiBase}|${env?.GITHUB_TOKEN ? 'auth' : 'anon'}`;
+  const now = Date.now();
+
+  const memHit = githubAppChangesMemoryCache.get(memKey);
+  if (memHit && memHit.expiresAt > now && Array.isArray(memHit.items)) {
+    return memHit.items;
+  }
+
+  const edgeCachePath = `/github-app-changes?base=${encodeURIComponent(apiBase)}`;
+  const edgeHitRaw = await matchEdgeCache('https://ops-cache.internal', edgeCachePath);
+  if (edgeHitRaw) {
+    try {
+      const parsed = JSON.parse(edgeHitRaw);
+      if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+        githubAppChangesMemoryCache.set(memKey, {
+          items: parsed.items,
+          expiresAt: now + GITHUB_APP_CHANGES_CACHE_TTL_MS,
+        });
+        return parsed.items;
+      }
+    } catch {}
+  }
+
+  const inflight = githubAppChangesInflight.get(memKey);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'SOURCES-Bible-Ops',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (env?.GITHUB_TOKEN) {
+      headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+    }
+
+    const repoResults = await Promise.all(
+      GITHUB_APP_REPOS.map(async (repo) => {
+        const [pullsData, commitsData] = await Promise.all([
+          fetchGithubJsonWithTimeout(
+            `${apiBase}/repos/${repo.slug}/pulls?state=closed&sort=updated&direction=desc&per_page=12`,
+            headers
+          ),
+          fetchGithubJsonWithTimeout(
+            `${apiBase}/repos/${repo.slug}/commits?sha=main&per_page=12`,
+            headers
+          ),
+        ]);
+
+        const items = [];
+        const mergedPrNumbers = new Set();
+
+        if (Array.isArray(pullsData)) {
+          for (const pr of pullsData) {
+            if (!pr || !pr.merged_at || !Number.isInteger(Number(pr.number))) continue;
+            const prNumber = Number(pr.number);
+            mergedPrNumbers.add(prNumber);
+            const rawTitle = String(pr.title || '').trim();
+            const title = /^PR\s*#\d+/i.test(rawTitle)
+              ? rawTitle
+              : `PR #${prNumber}: ${rawTitle || 'Merged update'}`;
+            const summary = summarizeGithubText(
+              pr.body,
+              `Merged pull request #${prNumber} in SOURCES-Bible-${repo.repoName}.`
+            );
+            items.push({
+              id: `pr:${repo.key}:${prNumber}`,
+              kind: 'pull_request',
+              category: 'app',
+              title,
+              summary,
+              githubUrl: pr.html_url || `https://github.com/${repo.slug}/pull/${prNumber}`,
+              prNumber,
+              commitSha: pr.merge_commit_sha ? String(pr.merge_commit_sha).slice(0, 7) : null,
+              repoName: repo.repoName,
+              createdAt: pr.merged_at || pr.closed_at || pr.updated_at || pr.created_at,
+            });
+          }
+        }
+
+        if (Array.isArray(commitsData)) {
+          for (const c of commitsData) {
+            const fullSha = String(c?.sha || '').trim();
+            const shortSha = fullSha.slice(0, 7);
+            if (!shortSha) continue;
+            const rawMsg = String(c?.commit?.message || '').replace(/\r/g, '').trim();
+            const lines = rawMsg
+              .split('\n')
+              .map((l) => l.trim())
+              .filter(Boolean);
+            const firstLine = lines[0] || '';
+            if (!firstLine) continue;
+
+            // Skip raw merge commits or squash-merge commits whose PR #N is already represented
+            const mergePrMatch = firstLine.match(/^Merge pull request #(\d+)\b/i);
+            if (mergePrMatch && mergedPrNumbers.has(Number(mergePrMatch[1]))) continue;
+            const squashPrMatch = firstLine.match(/\(#(\d+)\)\s*$/);
+            if (squashPrMatch && mergedPrNumbers.has(Number(squashPrMatch[1]))) continue;
+            if (
+              Array.isArray(c?.parents) &&
+              c.parents.length > 1 &&
+              /^Merge\s+(?:branch|pull request)\b/i.test(firstLine)
+            ) {
+              continue;
+            }
+
+            const bodyText = lines.slice(1).join(' ');
+            const summary = summarizeGithubText(
+              bodyText,
+              `Shipped on main (${shortSha}) in SOURCES-Bible-${repo.repoName}.`
+            );
+            items.push({
+              id: `commit:${repo.key}:${shortSha}`,
+              kind: 'app_commit',
+              category: 'app',
+              title: firstLine,
+              summary,
+              githubUrl: c.html_url || `https://github.com/${repo.slug}/commit/${shortSha}`,
+              prNumber: null,
+              commitSha: shortSha,
+              repoName: repo.repoName,
+              createdAt:
+                c?.commit?.author?.date ||
+                c?.commit?.committer?.date ||
+                new Date().toISOString(),
+            });
+          }
+        }
+
+        return items;
+      })
+    );
+
+    const liveItems = repoResults.flat();
+    const merged = mergeGithubChangesWithFallback(liveItems);
+
+    if (liveItems.length > 0) {
+      githubAppChangesMemoryCache.set(memKey, {
+        items: merged,
+        expiresAt: Date.now() + GITHUB_APP_CHANGES_CACHE_TTL_MS,
+      });
+      await putEdgeCache(
+        'https://ops-cache.internal',
+        edgeCachePath,
+        JSON.stringify({ items: merged, cachedAt: Date.now() }),
+        GITHUB_APP_CHANGES_CACHE_TTL_SEC
+      );
+    }
+
+    return merged;
+  })();
+
+  githubAppChangesInflight.set(memKey, task);
+  try {
+    return await task;
+  } finally {
+    githubAppChangesInflight.delete(memKey);
+  }
+}
+
 function toFeedTimestamp(raw) {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
     const ms = raw < 10_000_000_000 ? raw * 1000 : raw;
@@ -5044,16 +5448,30 @@ function resolveFeedPublicAuthor(userId, uid, authUsersById, contribsByUid) {
 
 async function getImprovementsFeed(
   db,
-  { authUser = null, anonUid = null, filter = 'all', limit = 40 } = {}
+  {
+    env = null,
+    authUser = null,
+    anonUid = null,
+    filter = 'all',
+    sort = 'newest',
+    itemId = null,
+    limit = 40,
+  } = {}
 ) {
   await ensureAuthEngagementTables(db);
   await ensureBboxFixesTable(db);
 
   const safeLimit = Math.max(1, Math.min(100, Number.parseInt(String(limit || '40'), 10) || 40));
   const rawFilter = String(filter || 'all').trim().toLowerCase();
-  const activeFilter = ['all', 'needs_review', 'mappings', 'product'].includes(rawFilter)
-    ? rawFilter
+  const normalizedFilter = rawFilter === 'product' ? 'app' : rawFilter;
+  const activeFilter = ['all', 'needs_review', 'mappings', 'app'].includes(normalizedFilter)
+    ? normalizedFilter
     : 'all';
+  const rawSort = String(sort || 'newest').trim().toLowerCase();
+  const activeSort = ['newest', 'most_liked', 'needs_review'].includes(rawSort)
+    ? rawSort
+    : 'newest';
+  const cleanItemId = itemId ? String(itemId).trim().slice(0, 128) : null;
   const cleanAnonUid = anonUid ? String(anonUid).trim().slice(0, 128) : null;
   const callerUserId = authUser?.id || null;
 
@@ -5066,6 +5484,7 @@ async function getImprovementsFeed(
     shippedValRes,
     shippedBboxRes,
     shippedFbRes,
+    githubChanges,
   ] = await Promise.all([
     db
       .prepare(
@@ -5139,6 +5558,7 @@ async function getImprovementsFeed(
       )
       .all()
       .catch(() => ({ results: [] })),
+    fetchGithubAppChanges(env).catch(() => mergeGithubChangesWithFallback([])),
   ]);
 
   const proposedRows = proposedRes?.results || [];
@@ -5260,10 +5680,12 @@ async function getImprovementsFeed(
       authUsersById,
       contribsByUid
     );
+    const id = `val:${r.word_key}`;
 
     rawItems.push({
-      id: `val:${r.word_key}`,
+      id,
       kind: 'mapping_proposed',
+      category: 'mapping',
       title: `${bookName} ${chapter}:${verse} — ${wordText}`,
       summary: `${manuscriptName} · Box adjustment${r.gloss ? ` for “${r.gloss}”` : ''} awaiting 2nd witness review.`,
       bookId: bookSlug,
@@ -5280,6 +5702,11 @@ async function getImprovementsFeed(
       needsSecondWitness: true,
       deepLink,
       reviewDeepLink,
+      itemDeepLink: buildItemDeepLink(id),
+      githubUrl: null,
+      prNumber: null,
+      commitSha: null,
+      repoName: null,
       authorName: attr.authorName,
       authorIsPublic: attr.authorIsPublic,
       likeCount: 0,
@@ -5301,10 +5728,12 @@ async function getImprovementsFeed(
     const ts = toFeedTimestamp(r.validated_at || r.updated_at || r.created_at);
     const contribUid = r.latest_proposal_by_uid || voteUidByWordKey.get(r.word_key) || null;
     const attr = resolveFeedPublicAuthor(null, contribUid, authUsersById, contribsByUid);
+    const id = `val:${r.word_key}`;
 
     rawItems.push({
-      id: `val:${r.word_key}`,
+      id,
       kind: 'mapping_shipped',
+      category: 'mapping',
       title: `${bookName} ${chapter}:${verse} — ${wordText}`,
       summary: `${manuscriptName} · Word alignment verified${r.validated_by === 'community_consensus' ? ' by 2-witness consensus' : r.validated_by === 'super_user' ? ' by scholar review' : ''}${r.gloss ? ` (“${r.gloss}”)` : ''}.`,
       bookId: bookSlug,
@@ -5328,6 +5757,11 @@ async function getImprovementsFeed(
         review: false,
       }),
       reviewDeepLink: null,
+      itemDeepLink: buildItemDeepLink(id),
+      githubUrl: null,
+      prNumber: null,
+      commitSha: null,
+      repoName: null,
       authorName: attr.authorName,
       authorIsPublic: attr.authorIsPublic,
       likeCount: 0,
@@ -5353,10 +5787,12 @@ async function getImprovementsFeed(
       authUsersById,
       contribsByUid
     );
+    const id = `fix:${r.id}`;
 
     rawItems.push({
-      id: `fix:${r.id}`,
+      id,
       kind: 'mapping_shipped',
+      category: 'mapping',
       title: `${bookName} ${chapter}:${verse} — ${wordText}`,
       summary: `${manuscriptName} · Scroll box fix verified${r.gloss ? ` (“${r.gloss}”)` : ''}${r.gemini_reason ? ` — ${String(r.gemini_reason).slice(0, 120)}` : '.'}`,
       bookId: bookSlug,
@@ -5380,6 +5816,11 @@ async function getImprovementsFeed(
         review: false,
       }),
       reviewDeepLink: null,
+      itemDeepLink: buildItemDeepLink(id),
+      githubUrl: null,
+      prNumber: null,
+      commitSha: null,
+      repoName: null,
       authorName: attr.authorName,
       authorIsPublic: attr.authorIsPublic,
       likeCount: 0,
@@ -5422,10 +5863,13 @@ async function getImprovementsFeed(
       authUsersById,
       contribsByUid
     );
+    const id = `fb:${r.id}`;
+    const repoName = r.app === 'mobile' ? 'Mobile' : r.app === 'web' ? 'Web' : null;
 
     rawItems.push({
-      id: `fb:${r.id}`,
+      id,
       kind: 'feedback_shipped',
+      category: 'app',
       title,
       summary,
       bookId: bookSlug,
@@ -5440,6 +5884,11 @@ async function getImprovementsFeed(
       needsSecondWitness: false,
       deepLink,
       reviewDeepLink: null,
+      itemDeepLink: buildItemDeepLink(id),
+      githubUrl: null,
+      prNumber: null,
+      commitSha: null,
+      repoName,
       authorName: attr.authorName,
       authorIsPublic: attr.authorIsPublic,
       likeCount: 0,
@@ -5453,6 +5902,24 @@ async function getImprovementsFeed(
     const ts = toFeedTimestamp(rel.createdAt);
     rawItems.push({
       ...rel,
+      category: 'app',
+      githubUrl: rel.githubUrl ?? null,
+      prNumber: rel.prNumber ?? null,
+      commitSha: rel.commitSha ?? null,
+      repoName: rel.repoName ?? null,
+      itemDeepLink: buildItemDeepLink(rel.id),
+      likeCount: 0,
+      likedByMe: false,
+      _sortMs: ts.ms,
+    });
+  }
+
+  for (const gh of githubChanges) {
+    const ts = toFeedTimestamp(gh.createdAt);
+    rawItems.push({
+      ...gh,
+      category: 'app',
+      itemDeepLink: gh.itemDeepLink || buildItemDeepLink(gh.id),
       likeCount: 0,
       likedByMe: false,
       _sortMs: ts.ms,
@@ -5509,32 +5976,57 @@ async function getImprovementsFeed(
     item.likedByMe = likedByCallerIds.has(item.id);
   }
 
-  rawItems.sort((a, b) => b._sortMs - a._sortMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-
-  const newestProposed = rawItems.find((it) => it.kind === 'mapping_proposed');
+  let newestProposed = null;
+  for (const it of rawItems) {
+    if (it.kind !== 'mapping_proposed') continue;
+    if (!newestProposed || it._sortMs > newestProposed._sortMs) {
+      newestProposed = it;
+    }
+  }
   const nextReviewDeepLink = newestProposed?.reviewDeepLink || '?campaign=community-second-witness';
+
+  rawItems.sort((a, b) => {
+    if (activeSort === 'most_liked') {
+      const likeDiff = b.likeCount - a.likeCount;
+      if (likeDiff !== 0) return likeDiff;
+    } else if (activeSort === 'needs_review') {
+      const reviewDiff = Number(Boolean(b.needsSecondWitness)) - Number(Boolean(a.needsSecondWitness));
+      if (reviewDiff !== 0) return reviewDiff;
+    }
+    return b._sortMs - a._sortMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
 
   const filtered = rawItems.filter((it) => {
     if (activeFilter === 'needs_review') return it.needsSecondWitness === true;
-    if (activeFilter === 'mappings') {
-      return it.kind === 'mapping_proposed' || it.kind === 'mapping_shipped';
-    }
-    if (activeFilter === 'product') {
-      return it.kind === 'feedback_shipped' || it.kind === 'app_release';
-    }
+    if (activeFilter === 'mappings') return it.category === 'mapping';
+    if (activeFilter === 'app') return it.category === 'app';
     return true;
   });
 
-  const items = filtered.slice(0, safeLimit).map(({ _sortMs, ...rest }) => rest);
+  const exactItem = cleanItemId ? rawItems.find((it) => it.id === cleanItemId) || null : null;
+  const highlightedItemId = exactItem ? exactItem.id : null;
+  let selected = filtered.slice(0, safeLimit);
+  if (exactItem && !selected.some((it) => it.id === exactItem.id)) {
+    selected = [exactItem, ...selected.slice(0, Math.max(0, safeLimit - 1))];
+  }
+
+  const items = selected.map(({ _sortMs, ...rest }) => rest);
+  const feedbackShippedCount = Number(fbCountRow?.c || 0) + CURATED_APP_RELEASES.length;
+  const pullRequestsShippedCount = githubChanges.filter((it) => it.kind === 'pull_request').length;
+  const totalAppChangesCount = feedbackShippedCount + githubChanges.length;
 
   return {
     ok: true,
     filter: activeFilter,
+    sort: activeSort,
+    highlightedItemId,
     stats: {
       mappingsVerified:
         Number(valCountsRow?.verified_count || 0) + Number(bboxDistinctCountRow?.c || 0),
       mappingsProposed: Number(valCountsRow?.proposed_count || 0),
-      feedbackShipped: Number(fbCountRow?.c || 0) + CURATED_APP_RELEASES.length,
+      feedbackShipped: feedbackShippedCount,
+      pullRequestsShipped: pullRequestsShippedCount,
+      totalAppChanges: totalAppChangesCount,
       totalLikes: Number(totalLikesRow?.c || 0),
     },
     nextReviewDeepLink,
@@ -6495,7 +6987,7 @@ export default {
         return jsonResponse(request, env, 200, { ok: true, unreadCount: 0 });
       }
 
-      // GET /api/improvements/feed?anonUid=<uid>&filter=all|needs_review|mappings|product&limit=40
+      // GET /api/improvements/feed?anonUid=<uid>&filter=all|app|mappings|needs_review&sort=newest|most_liked|needs_review&item=<id>&limit=40
       if (request.method === 'GET' && pathname === '/api/improvements/feed') {
         await ensureAuthEngagementTables(db);
         const authUser = await resolveAuthUser(db, request);
@@ -6508,11 +7000,16 @@ export default {
           .trim()
           .slice(0, 128);
         const filter = url.searchParams.get('filter') || 'all';
+        const sort = url.searchParams.get('sort') || 'newest';
+        const itemId = url.searchParams.get('item') || null;
         const limit = url.searchParams.get('limit') || '40';
         const feed = await getImprovementsFeed(db, {
+          env,
           authUser,
           anonUid: anonUid || null,
           filter,
+          sort,
+          itemId,
           limit,
         });
         return jsonResponse(request, env, 200, feed);
