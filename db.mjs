@@ -41,6 +41,9 @@ export function normalizeBookId(raw) {
 export function normalizeApp(raw) {
   if (!raw || typeof raw !== 'string') return 'mobile';
   const v = raw.trim().toLowerCase();
+  if (v === 'connections' || v === 'connections-bible' || v.includes('connection')) {
+    return 'connections';
+  }
   if (v.includes('web')) return 'web';
   if (v.includes('mobile') || v.includes('android') || v.includes('ios') || v.includes('capacitor')) {
     return 'mobile';
@@ -458,7 +461,10 @@ export function createDatabase(dataDir) {
 
   function getDashboardStats({ app = 'all', range = 'all' } = {}) {
     const now = Date.now();
-    const appFilter = app === 'mobile' || app === 'web' ? app : null;
+    const rawApp = typeof app === 'string' ? app.trim().toLowerCase() : 'all';
+    const normApp = rawApp && rawApp !== 'all' ? normalizeApp(rawApp) : 'all';
+    const appFilter =
+      normApp === 'mobile' || normApp === 'web' || normApp === 'connections' ? normApp : null;
     let sinceTs = 0;
     if (range === '24h') sinceTs = now - 24 * 60 * 60 * 1000;
     else if (range === '7d') sinceTs = now - 7 * 24 * 60 * 60 * 1000;
@@ -539,9 +545,10 @@ export function createDatabase(dataDir) {
     const appSplit = {
       mobile: { users: 0, sessions: 0, events: 0, timeMs: 0 },
       web: { users: 0, sessions: 0, events: 0, timeMs: 0 },
+      connections: { users: 0, sessions: 0, events: 0, timeMs: 0 },
     };
     for (const r of splitRows) {
-      if (r.app === 'mobile' || r.app === 'web') {
+      if (r.app === 'mobile' || r.app === 'web' || r.app === 'connections') {
         appSplit[r.app] = {
           users: r.users || 0,
           sessions: r.sessions || 0,
@@ -560,9 +567,9 @@ export function createDatabase(dataDir) {
           SUM(CASE WHEN status = 'auto_acted' THEN 1 ELSE 0 END) AS autoActed,
           SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved,
           SUM(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END) AS dismissed
-        FROM feedback`
+        FROM feedback ${appFilter ? 'WHERE app = ?' : ''}`
       )
-      .get();
+      .get(...(appFilter ? [appFilter] : []));
 
     // 66-Book Scroll Heatmap
     const bookRows = db
@@ -570,7 +577,7 @@ export function createDatabase(dataDir) {
         `SELECT
           book_id AS bookId,
           SUM(CASE WHEN type = 'click' THEN 1 ELSE 0 END) AS clicks,
-          SUM(CASE WHEN type IN ('scroll_open', 'verse_open') THEN 1 ELSE 0 END) AS opens,
+          SUM(CASE WHEN type IN ('scroll_open', 'verse_open', 'verse_view') THEN 1 ELSE 0 END) AS opens,
           COALESCE(SUM(duration_ms), 0) AS timeSpentMs,
           COUNT(DISTINCT anon_user_id) AS uniqueUsers
         FROM events
@@ -603,7 +610,7 @@ export function createDatabase(dataDir) {
         `SELECT
           screen,
           SUM(CASE WHEN type = 'click' THEN 1 ELSE 0 END) AS clicks,
-          SUM(CASE WHEN type IN ('page_view', 'scroll_open', 'verse_open', 'codex_open', 'journey_step') THEN 1 ELSE 0 END) AS views,
+          SUM(CASE WHEN type IN ('page_view', 'scroll_open', 'verse_open', 'verse_view', 'codex_open', 'journey_step') THEN 1 ELSE 0 END) AS views,
           COALESCE(SUM(duration_ms), 0) AS timeSpentMs,
           COUNT(DISTINCT anon_user_id) AS uniqueUsers
         FROM events
@@ -921,22 +928,29 @@ export function createDatabase(dataDir) {
     return hydrateFeedbackRow(getFeedbackByIdStmt.get(id));
   }
 
-  function listFeedback({ status = 'all', limit = 100 } = {}) {
+  function listFeedback({ status = 'all', app = 'all', limit = 100 } = {}) {
     const lim = Math.max(1, Math.min(250, Number(limit) || 100));
-    let rows;
+    const rawApp = typeof app === 'string' ? app.trim().toLowerCase() : 'all';
+    const appFilter =
+      rawApp && rawApp !== 'all' ? normalizeApp(rawApp) : null;
+    const where = [];
+    const params = [];
     if (status && status !== 'all') {
-      if (status === 'queued_for_owner') {
-        rows = db
-          .prepare(`SELECT * FROM feedback WHERE status IN ('queued_for_owner', 'triaging') ORDER BY created_at DESC LIMIT ?`)
-          .all(lim);
+      if (status === 'pending' || status === 'queued_for_owner') {
+        where.push(`status IN ('queued_for_owner', 'triaging')`);
       } else {
-        rows = db
-          .prepare(`SELECT * FROM feedback WHERE status = ? ORDER BY created_at DESC LIMIT ?`)
-          .all(status, lim);
+        where.push(`status = ?`);
+        params.push(status);
       }
-    } else {
-      rows = db.prepare(`SELECT * FROM feedback ORDER BY created_at DESC LIMIT ?`).all(lim);
     }
+    if (appFilter) {
+      where.push(`app = ?`);
+      params.push(appFilter);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = db
+      .prepare(`SELECT * FROM feedback ${whereSql} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params, lim);
     return rows.map(hydrateFeedbackRow);
   }
 
