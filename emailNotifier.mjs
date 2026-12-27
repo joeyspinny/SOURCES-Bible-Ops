@@ -126,10 +126,20 @@ export async function sendFeedbackEmailAlert({
   const from = String(env.EMAIL_FROM || 'SOURCES Bible Ops <onboarding@resend.dev>').trim();
   const cleanBase = String(baseUrl || env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
   const isAutoAct = status === 'auto_acted';
+  const isConnections = String(item?.app || '').toLowerCase() === 'connections';
   const confidencePct = Math.round((Number(triage?.confidence) || 0) * 100);
   const title = triage?.title || `Feedback (${item.category || 'UI'})`;
-  const subjectPrefix = isAutoAct ? '[AUTO-ACTED · NO-BRAINER]' : '[NEEDS DECISION]';
+  const subjectPrefix = isConnections
+    ? isAutoAct
+      ? '[Connections Bible · AUTO-ACTED]'
+      : '[Connections Bible · NEEDS DECISION]'
+    : isAutoAct
+      ? '[AUTO-ACTED · NO-BRAINER]'
+      : '[NEEDS DECISION]';
   const subject = `${subjectPrefix} ${title}`.slice(0, 140);
+  const headerEyebrow = isConnections
+    ? 'CONNECTIONS BIBLE · FEEDBACK OPS'
+    : 'SOURCES BIBLE · FEEDBACK OPS';
 
   const contextSummary = formatContextSummary(item.context || {});
   const transcript = triage?.transcript || item.transcript || '';
@@ -163,7 +173,7 @@ export async function sendFeedbackEmailAlert({
 <body style="margin:0;padding:24px 12px;background:#0b0d12;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <div style="max-width:620px;margin:0 auto;background:#131722;border:1px solid #262c3d;border-radius:14px;overflow:hidden;">
     <div style="padding:20px 24px;border-bottom:1px solid #262c3d;background:linear-gradient(135deg,#181d2c,#11141e);">
-      <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#d4af68;font-weight:700;">SOURCES BIBLE · FEEDBACK OPS</div>
+      <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#d4af68;font-weight:700;">${escapeHtml(headerEyebrow)}</div>
       <h1 style="margin:8px 0 10px;font-size:20px;line-height:1.3;color:#ffffff;">${escapeHtml(title)}</h1>
       <span style="display:inline-block;padding:5px 10px;border-radius:999px;background:${badgeBg};color:${badgeText};font-size:12px;font-weight:700;letter-spacing:0.04em;">${escapeHtml(badgeLabel)}</span>
     </div>
@@ -247,7 +257,7 @@ export async function sendFeedbackEmailAlert({
 </html>`;
 
   const textLines = [
-    `SOURCES Bible Feedback (${item.id})`,
+    `${isConnections ? 'Connections Bible' : 'SOURCES Bible'} Feedback (${item.id})`,
     `Verdict: ${badgeLabel}`,
     `App: ${item.app || 'mobile'} | Category: ${item.category || 'UI'} | ${contextSummary}`,
     '',
@@ -369,8 +379,12 @@ export async function sendResolutionEmailAlert({
 
   const from = String(env.EMAIL_FROM || 'SOURCES Bible Ops <onboarding@resend.dev>').trim();
   const cleanBase = String(baseUrl || env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
+  const isConnections = String(item?.app || '').toLowerCase() === 'connections';
   const title = item?.title || item?.summary || `Feedback (${item?.category || 'UI'})`;
-  const subject = `[FIXED & LIVE!] ${title}`.slice(0, 140);
+  const subject = `${isConnections ? '[Connections Bible · FIXED & LIVE!]' : '[FIXED & LIVE!]'} ${title}`.slice(0, 140);
+  const resEyebrow = isConnections
+    ? 'CONNECTIONS BIBLE · FIXED &amp; LIVE'
+    : 'SOURCES BIBLE · FIXED &amp; LIVE';
 
   const contextSummary = formatContextSummary(item?.context || {});
   const transcript = item?.transcript || '';
@@ -385,7 +399,7 @@ export async function sendResolutionEmailAlert({
 <body style="margin:0;padding:24px 12px;background:#0b0d12;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <div style="max-width:620px;margin:0 auto;background:#131722;border:1px solid #2b3246;border-radius:14px;overflow:hidden;">
     <div style="padding:22px 24px;border-bottom:1px solid #262c3d;background:linear-gradient(135deg,#181d2c,#10141f);">
-      <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#d4af68;font-weight:700;">SOURCES BIBLE · FIXED &amp; LIVE</div>
+      <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#d4af68;font-weight:700;">${resEyebrow}</div>
       <h1 style="margin:8px 0 10px;font-size:20px;line-height:1.3;color:#ffffff;">${escapeHtml(title)}</h1>
       <span style="display:inline-block;padding:5px 11px;border-radius:999px;background:#14532d;color:#bbf7d0;border:1px solid #22c55e55;font-size:12px;font-weight:700;letter-spacing:0.04em;">&#10003; FIXED &amp; LIVE!</span>
     </div>

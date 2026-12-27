@@ -1405,7 +1405,41 @@ function resolveRepo(app, env) {
   return env.GITHUB_REPO_MOBILE || 'joeyspinny/SOURCES-Bible-Mobile';
 }
 
-function guessSuggestedFiles(context = {}) {
+function githubTokenForRepo(repo, env = {}) {
+  const connRepo = env.GITHUB_REPO_CONNECTIONS || 'joeyspinny/connections-bible';
+  if (repo && repo === connRepo && env.GITHUB_TOKEN_CONNECTIONS) {
+    return String(env.GITHUB_TOKEN_CONNECTIONS).trim();
+  }
+  return String(env.GITHUB_TOKEN || '').trim();
+}
+
+function guessSuggestedFiles(context = {}, app = 'mobile', combinedText = '') {
+  if (app === 'connections') {
+    const stage = String(context.stage || context.screen || '').toLowerCase();
+    const q = `${stage} ${String(combinedText || '')}`.toLowerCase();
+    if (stage.includes('canon') || q.includes('canon tap') || q.includes('timeline')) {
+      return ['public/canon-tap/index.html'];
+    }
+    if (stage.includes('3d') || q.includes('journey 3d') || q.includes('hologram')) {
+      return ['public/journey-3d/index.html'];
+    }
+    if (stage.includes('tour') || stage.includes('guide') || q.includes('compass') || q.includes('orientation')) {
+      return ['src/lib/onboarding.ts', 'src/main.ts', 'src/styles.css'];
+    }
+    if (stage.includes('picker') || q.includes('jump') || q.includes('picker')) {
+      return ['src/lib/versePicker.ts', 'src/main.ts', 'src/styles.css'];
+    }
+    if (stage.includes('feedback') || q.includes('feedback')) {
+      return ['src/lib/feedbackStudio.ts', 'src/styles.css'];
+    }
+    if (stage.includes('hops') || q.includes('hops') || q.includes('daily')) {
+      return ['src/main.ts', 'src/lib/dailyState.ts', 'src/styles.css'];
+    }
+    if (stage.includes('word') || stage.includes('xref') || q.includes('word') || q.includes('cross-ref')) {
+      return ['src/main.ts', 'src/lib/bibleEngine.ts', 'src/styles.css'];
+    }
+    return ['src/main.ts', 'src/styles.css', 'index.html'];
+  }
   const stage = String(context.stage || context.screen || 'landing').toLowerCase();
   const base = STAGE_FILE_MAP[stage] || ['src/App.tsx'];
   const files = [...base];
@@ -1438,7 +1472,7 @@ function runDeterministicTriage(item) {
   const combined = [text, transcript].filter(Boolean).join(' ').trim();
   const category = String(item.category || 'UI').trim();
   const context = item.context || {};
-  const suggestedFiles = guessSuggestedFiles(context);
+  const suggestedFiles = guessSuggestedFiles(context, item.app, combined);
   const ctxLabel = buildContextSummary(context);
 
   const isSubjective = SUBJECTIVE_REGEX.test(combined);
@@ -1506,7 +1540,14 @@ async function runGeminiTriage(item, { screenshotBase64, screenshotMimeType, aud
   const apiBase = String(env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
 
   const context = item.context || {};
-  const promptText = `You are the autonomous triage engineer for SOURCES Bible (a mobile & web Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, and an animated orientation).
+  const isConnections = item.app === 'connections';
+  const appIntro = isConnections
+    ? 'Connections Bible (a pure-white, mobile-first single-verse Bible exploration app across all 31,102 BSB/ESV verses with dual-leaf page swipes, Word Matches, categorized OpenBible/TSK Cross-References, Quick Guide orientation, Canon Tap game, and 3D Journey Constellation)'
+    : 'SOURCES Bible (a mobile & web Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, and an animated orientation)';
+  const filesHint = isConnections
+    ? "likely source files in Connections Bible (choose from: index.html, src/main.ts, src/styles.css, src/lib/bibleEngine.ts, src/lib/onboarding.ts, src/lib/versePicker.ts, src/lib/dailyState.ts, src/lib/feedbackStudio.ts, public/canon-tap/index.html, public/journey-3d/index.html)"
+    : 'likely source files in src/';
+  const promptText = `You are the autonomous triage engineer for ${appIntro}.
 
 Analyze this user/owner feedback submission and return STRICT JSON matching this exact schema:
 {
@@ -1517,12 +1558,12 @@ Analyze this user/owner feedback submission and return STRICT JSON matching this
   "transcript": string (verbatim transcription of the voice audio if audio is attached and browser transcript was empty/incomplete, otherwise preserve/clean the transcript),
   "reasoning": string (explain why this is an unambiguous low-risk NO_BRAINER vs NEEDS_OWNER_DECISION),
   "riskLevel": "low" | "medium" | "high",
-  "suggestedFiles": string[] (likely source files in src/),
+  "suggestedFiles": string[] (${filesHint}),
   "actionPlan": string (concrete step-by-step fix plan)
 }
 
 Rules:
-- Choose "NO_BRAINER" with riskLevel "low" and confidence >= 0.82 ONLY for unambiguous, non-subjective fixes: typos, misspellings, broken links, missing labels, clipped/overlapping UI elements shown in the annotated screenshot, obvious contrast/padding bugs, or clear runtime crashes.
+- Choose "NO_BRAINER" with riskLevel "low" and confidence >= 0.82 ONLY for unambiguous, non-subjective fixes: typos, misspellings, broken links, missing labels, clipped/overlapping UI elements shown in the annotated screenshot, obvious contrast/padding bugs, broken button handlers, or clear runtime crashes.
 - Choose "NEEDS_OWNER_DECISION" for any subjective design/theme change, new feature request, removing features, theological/translation preference, layout restructuring, or ambiguous request.
 
 Submission metadata:
@@ -1600,7 +1641,7 @@ Submission metadata:
         riskLevel,
         suggestedFiles: Array.isArray(parsed.suggestedFiles)
           ? parsed.suggestedFiles.map(String).slice(0, 8)
-          : guessSuggestedFiles(context),
+          : guessSuggestedFiles(context, item.app, `${item.text || ''} ${item.transcript || ''}`),
         actionPlan: String(parsed.actionPlan || '').slice(0, 2000),
         engine: model,
       };
@@ -1613,8 +1654,10 @@ Submission metadata:
   throw lastErr || new Error('All Gemini models failed');
 }
 
-async function githubRequest(env, pathSuffix, body, method = 'POST') {
-  const token = env.GITHUB_TOKEN;
+async function githubRequest(env, pathSuffix, body, method = 'POST', repo = null) {
+  const m = String(pathSuffix || '').match(/^\/repos\/([^/]+\/[^/]+)/);
+  const targetRepo = repo || (m ? m[1] : null);
+  const token = githubTokenForRepo(targetRepo, env);
   if (!token) return { ok: false, skipped: true, reason: 'GITHUB_TOKEN not configured' };
   const baseUrl = String(env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
   const res = await fetch(`${baseUrl}${pathSuffix}`, {
@@ -1638,7 +1681,7 @@ async function githubRequest(env, pathSuffix, body, method = 'POST') {
 }
 
 async function closeGitHubIssue(env, repo, issueNumber, resolutionNote = '', liveUrl = '', commitSha = '') {
-  if (!env.GITHUB_TOKEN || !repo || !issueNumber) {
+  if (!githubTokenForRepo(repo, env) || !repo || !issueNumber) {
     return { ok: false, skipped: true, reason: 'GitHub issue or token not present' };
   }
   const commentParts = ['**Fixed & Live!**'];
@@ -1647,16 +1690,21 @@ async function closeGitHubIssue(env, repo, issueNumber, resolutionNote = '', liv
   if (commitSha) commentParts.push(`**Commit:** \`${commitSha}\``);
 
   if (resolutionNote || liveUrl || commitSha) {
-    await githubRequest(env, `/repos/${repo}/issues/${issueNumber}/comments`, {
-      body: commentParts.join('\n'),
-    }).catch(() => null);
+    await githubRequest(
+      env,
+      `/repos/${repo}/issues/${issueNumber}/comments`,
+      { body: commentParts.join('\n') },
+      'POST',
+      repo
+    ).catch(() => null);
   }
 
   return githubRequest(
     env,
     `/repos/${repo}/issues/${issueNumber}`,
     { state: 'closed' },
-    'PATCH'
+    'PATCH',
+    repo
   );
 }
 
@@ -1666,7 +1714,7 @@ function formatIssueBody(item, triage, publicBaseUrl) {
     publicBaseUrl && item.screenshotUrl ? `${publicBaseUrl}${item.screenshotUrl}` : null;
   const audioLink = publicBaseUrl && item.audioUrl ? `${publicBaseUrl}${item.audioUrl}` : null;
   return [
-    `## SOURCES Bible Field Feedback (\`${item.id}\`)`,
+    `## ${item.app === 'connections' ? 'Connections Bible' : 'SOURCES Bible'} Field Feedback (\`${item.id}\`)`,
     '',
     `- **App:** \`${item.app}\``,
     `- **Category:** \`${item.category}\``,
@@ -1695,34 +1743,47 @@ function formatIssueBody(item, triage, publicBaseUrl) {
 }
 
 async function createGitHubIssue(env, repo, item, triage, labels, publicBaseUrl) {
-  return githubRequest(env, `/repos/${repo}/issues`, {
-    title: triage.title || `Feedback: ${item.category} (${item.id})`,
-    body: formatIssueBody(item, triage, publicBaseUrl),
-    labels,
-  });
+  return githubRequest(
+    env,
+    `/repos/${repo}/issues`,
+    {
+      title: triage.title || `Feedback: ${item.category} (${item.id})`,
+      body: formatIssueBody(item, triage, publicBaseUrl),
+      labels,
+    },
+    'POST',
+    repo
+  );
 }
 
 async function dispatchFeedbackFix(env, repo, item, triage, issueNumber, issueUrl) {
-  return githubRequest(env, `/repos/${repo}/dispatches`, {
-    event_type: 'feedback-no-brainer',
-    client_payload: {
-      feedbackId: item.id,
-      app: item.app,
-      category: item.category,
-      title: triage.title,
-      summary: triage.summary,
-      text: item.text || '',
-      transcript: triage.transcript || item.transcript || '',
-      reasoning: triage.reasoning,
-      confidence: triage.confidence,
-      riskLevel: triage.riskLevel,
-      suggestedFiles: triage.suggestedFiles || [],
-      actionPlan: triage.actionPlan || '',
-      context: item.context || {},
-      issueNumber: issueNumber || null,
-      issueUrl: issueUrl || null,
+  return githubRequest(
+    env,
+    `/repos/${repo}/dispatches`,
+    {
+      event_type: 'feedback-no-brainer',
+      client_payload: {
+        feedbackId: item.id,
+        app: item.app,
+        category: item.category,
+        title: triage.title,
+        summary: triage.summary,
+        text: item.text || '',
+        body: item.text || triage.summary || '',
+        transcript: triage.transcript || item.transcript || '',
+        reasoning: triage.reasoning,
+        confidence: triage.confidence,
+        riskLevel: triage.riskLevel,
+        suggestedFiles: triage.suggestedFiles || [],
+        actionPlan: triage.actionPlan || '',
+        context: item.context || {},
+        issueNumber: issueNumber || null,
+        issueUrl: issueUrl || null,
+      },
     },
-  });
+    'POST',
+    repo
+  );
 }
 
 async function runFeedbackPipeline({
@@ -1759,11 +1820,14 @@ async function runFeedbackPipeline({
 
   const status = isAutoAct ? 'auto_acted' : 'queued_for_owner';
   const repo = resolveRepo(item.app, env);
+  const ghToken = githubTokenForRepo(repo, env);
   let githubIssueNumber = null;
   let githubIssueUrl = null;
   let githubDispatchSent = false;
+  let githubIssueError = null;
+  let githubDispatchError = null;
 
-  if (env.GITHUB_TOKEN) {
+  if (ghToken) {
     const labels = isAutoAct
       ? ['feedback', 'auto-act', 'no-brainer']
       : ['feedback', 'needs-decision'];
@@ -1771,6 +1835,9 @@ async function runFeedbackPipeline({
     if (issueRes.ok && issueRes.data) {
       githubIssueNumber = issueRes.data.number || null;
       githubIssueUrl = issueRes.data.html_url || null;
+    } else if (!issueRes.skipped) {
+      githubIssueError = `HTTP ${issueRes.status || '?'}: ${issueRes.reason || 'Failed to create GitHub issue'}`;
+      console.warn(`[cf-github] issue failed for ${item.id} (${repo}):`, githubIssueError);
     }
     if (isAutoAct) {
       const dispatchRes = await dispatchFeedbackFix(
@@ -1782,7 +1849,13 @@ async function runFeedbackPipeline({
         githubIssueUrl
       );
       githubDispatchSent = Boolean(dispatchRes.ok);
+      if (!dispatchRes.ok && !dispatchRes.skipped) {
+        githubDispatchError = `HTTP ${dispatchRes.status || '?'}: ${dispatchRes.reason || 'Failed to dispatch GitHub workflow'}`;
+        console.warn(`[cf-github] dispatch failed for ${item.id} (${repo}):`, githubDispatchError);
+      }
     }
+  } else {
+    githubIssueError = 'GITHUB_TOKEN not configured';
   }
 
   const now = Date.now();
@@ -1819,7 +1892,7 @@ async function runFeedbackPipeline({
       JSON.stringify(triage.suggestedFiles || []),
       triage.actionPlan || '',
       status,
-      env.GITHUB_TOKEN ? repo : null,
+      ghToken ? repo : null,
       githubIssueNumber,
       githubIssueUrl,
       githubDispatchSent ? 1 : 0,
@@ -1847,6 +1920,8 @@ async function runFeedbackPipeline({
   return updatedItem
     ? {
         ...updatedItem,
+        githubIssueError,
+        githubDispatchError,
         emailAlert: {
           ok: Boolean(emailResult.ok),
           skipped: Boolean(emailResult.skipped),
@@ -1859,6 +1934,7 @@ async function runFeedbackPipeline({
 
 async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null) {
   const repo = existing.githubRepo || resolveRepo(existing.app, env);
+  const ghToken = githubTokenForRepo(repo, env);
   const triage = existing.triage || {
     decision: existing.decision || 'NEEDS_OWNER_DECISION',
     confidence: existing.confidence ?? 0.75,
@@ -1874,9 +1950,16 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
   let githubIssueNumber = existing.githubIssueNumber || null;
   let githubIssueUrl = existing.githubIssueUrl || null;
   let githubDispatchSent = Boolean(existing.githubDispatchSent);
-  const githubStatus = { issueCreated: false, dispatchSent: false, reason: null };
+  const githubStatus = {
+    repo,
+    issueCreated: false,
+    dispatchSent: false,
+    reason: null,
+    issueError: null,
+    dispatchError: null,
+  };
 
-  if (env.GITHUB_TOKEN) {
+  if (ghToken) {
     if (!githubIssueNumber) {
       const issueRes = await createGitHubIssue(
         env,
@@ -1891,7 +1974,10 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
         githubIssueUrl = issueRes.data.html_url || null;
         githubStatus.issueCreated = true;
       } else if (!issueRes.skipped) {
-        githubStatus.reason = issueRes.reason || 'Failed to create GitHub issue';
+        const msg = `HTTP ${issueRes.status || '?'}: ${issueRes.reason || 'Failed to create GitHub issue'}`;
+        githubStatus.issueError = msg;
+        githubStatus.reason = msg;
+        console.warn(`[cf-approval] issue failed for ${existing.id} (${repo}):`, msg);
       }
     }
     const dispatchRes = await dispatchFeedbackFix(
@@ -1906,11 +1992,14 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
       githubDispatchSent = true;
       githubStatus.dispatchSent = true;
     } else if (!dispatchRes.skipped) {
-      githubStatus.reason =
-        githubStatus.reason || dispatchRes.reason || 'Failed to dispatch GitHub workflow';
+      const msg = `HTTP ${dispatchRes.status || '?'}: ${dispatchRes.reason || 'Failed to dispatch GitHub workflow'}`;
+      githubStatus.dispatchError = msg;
+      githubStatus.reason = githubStatus.reason || msg;
+      console.warn(`[cf-approval] dispatch failed for ${existing.id} (${repo}):`, msg);
     }
   } else {
     githubStatus.reason = 'GITHUB_TOKEN not configured';
+    githubStatus.issueError = githubStatus.reason;
   }
 
   const now = Date.now();
@@ -1930,7 +2019,7 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
     .bind(
       'approved',
       ownerNote,
-      env.GITHUB_TOKEN ? repo : existing.githubRepo,
+      ghToken ? repo : existing.githubRepo,
       githubIssueNumber,
       githubIssueUrl,
       githubDispatchSent ? 1 : 0,
@@ -10282,7 +10371,7 @@ export default {
           (err) => console.warn(`[cf-resolve] notify failed for ${id}:`, err?.message || err)
         );
 
-        if (updated?.githubRepo && updated?.githubIssueNumber && env.GITHUB_TOKEN) {
+        if (updated?.githubRepo && updated?.githubIssueNumber && githubTokenForRepo(updated.githubRepo, env)) {
           await closeGitHubIssue(
             env,
             updated.githubRepo,

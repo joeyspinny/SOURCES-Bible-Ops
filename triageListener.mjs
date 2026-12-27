@@ -28,7 +28,41 @@ function resolveRepo(app) {
   return process.env.GITHUB_REPO_MOBILE || 'joeyspinny/SOURCES-Bible-Mobile';
 }
 
-function guessSuggestedFiles(context = {}) {
+function githubTokenForRepo(repo) {
+  const connRepo = process.env.GITHUB_REPO_CONNECTIONS || 'joeyspinny/connections-bible';
+  if (repo && repo === connRepo && process.env.GITHUB_TOKEN_CONNECTIONS) {
+    return String(process.env.GITHUB_TOKEN_CONNECTIONS).trim();
+  }
+  return String(process.env.GITHUB_TOKEN || '').trim();
+}
+
+function guessSuggestedFiles(context = {}, app = 'mobile', combinedText = '') {
+  if (app === 'connections') {
+    const stage = String(context.stage || context.screen || '').toLowerCase();
+    const q = `${stage} ${String(combinedText || '')}`.toLowerCase();
+    if (stage.includes('canon') || q.includes('canon tap') || q.includes('timeline')) {
+      return ['public/canon-tap/index.html'];
+    }
+    if (stage.includes('3d') || q.includes('journey 3d') || q.includes('hologram')) {
+      return ['public/journey-3d/index.html'];
+    }
+    if (stage.includes('tour') || stage.includes('guide') || q.includes('compass') || q.includes('orientation')) {
+      return ['src/lib/onboarding.ts', 'src/main.ts', 'src/styles.css'];
+    }
+    if (stage.includes('picker') || q.includes('jump') || q.includes('picker')) {
+      return ['src/lib/versePicker.ts', 'src/main.ts', 'src/styles.css'];
+    }
+    if (stage.includes('feedback') || q.includes('feedback')) {
+      return ['src/lib/feedbackStudio.ts', 'src/styles.css'];
+    }
+    if (stage.includes('hops') || q.includes('hops') || q.includes('daily')) {
+      return ['src/main.ts', 'src/lib/dailyState.ts', 'src/styles.css'];
+    }
+    if (stage.includes('word') || stage.includes('xref') || q.includes('word') || q.includes('cross-ref')) {
+      return ['src/main.ts', 'src/lib/bibleEngine.ts', 'src/styles.css'];
+    }
+    return ['src/main.ts', 'src/styles.css', 'index.html'];
+  }
   const stage = String(context.stage || context.screen || 'landing').toLowerCase();
   const base = STAGE_FILE_MAP[stage] || ['src/App.tsx'];
   const files = [...base];
@@ -61,7 +95,7 @@ export function runDeterministicTriage(item) {
   const combined = [text, transcript].filter(Boolean).join(' ').trim();
   const category = String(item.category || 'UI').trim();
   const context = item.context || {};
-  const suggestedFiles = guessSuggestedFiles(context);
+  const suggestedFiles = guessSuggestedFiles(context, item.app, combined);
   const ctxLabel = buildContextSummary(context);
 
   const isSubjective = SUBJECTIVE_REGEX.test(combined);
@@ -135,7 +169,14 @@ export async function runGeminiTriage(item, uploadsDir, apiKey) {
 
   const parts = [];
   const context = item.context || {};
-  const promptText = `You are the autonomous triage engineer for SOURCES Bible (a mobile & web Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, and a 10-step Guided Journey).
+  const isConnections = item.app === 'connections';
+  const appIntro = isConnections
+    ? 'Connections Bible (a pure-white, mobile-first single-verse Bible exploration app across all 31,102 BSB/ESV verses with dual-leaf page swipes, Word Matches, categorized OpenBible/TSK Cross-References, Quick Guide orientation, Canon Tap game, and 3D Journey Constellation)'
+    : 'SOURCES Bible (a mobile & web Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, and a 10-step Guided Journey)';
+  const filesHint = isConnections
+    ? "likely source files in Connections Bible (choose from: index.html, src/main.ts, src/styles.css, src/lib/bibleEngine.ts, src/lib/onboarding.ts, src/lib/versePicker.ts, src/lib/dailyState.ts, src/lib/feedbackStudio.ts, public/canon-tap/index.html, public/journey-3d/index.html)"
+    : 'likely source files in src/';
+  const promptText = `You are the autonomous triage engineer for ${appIntro}.
 
 Analyze this user/owner feedback submission and return STRICT JSON matching this exact schema:
 {
@@ -146,7 +187,7 @@ Analyze this user/owner feedback submission and return STRICT JSON matching this
   "transcript": string (verbatim transcription of the voice audio if audio is attached and browser transcript was empty/incomplete, otherwise preserve/clean the transcript),
   "reasoning": string (explain why this is an unambiguous low-risk NO_BRAINER vs NEEDS_OWNER_DECISION),
   "riskLevel": "low" | "medium" | "high",
-  "suggestedFiles": string[] (likely source files in src/),
+  "suggestedFiles": string[] (${filesHint}),
   "actionPlan": string (concrete step-by-step fix plan)
 }
 
@@ -224,7 +265,7 @@ Submission metadata:
       riskLevel,
       suggestedFiles: Array.isArray(parsed.suggestedFiles)
         ? parsed.suggestedFiles.map(String).slice(0, 8)
-        : guessSuggestedFiles(context),
+        : guessSuggestedFiles(context, item.app, `${item.text || ''} ${item.transcript || ''}`),
       actionPlan: String(parsed.actionPlan || '').slice(0, 2000),
       engine: model,
     };
@@ -234,7 +275,8 @@ Submission metadata:
 }
 
 async function githubRequest(pathSuffix, body) {
-  const token = process.env.GITHUB_TOKEN;
+  const m = String(pathSuffix || '').match(/^\/repos\/([^/]+\/[^/]+)/);
+  const token = githubTokenForRepo(m ? m[1] : null);
   if (!token) return { ok: false, skipped: true, reason: 'GITHUB_TOKEN not configured' };
   const baseUrl = (process.env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
   const res = await fetch(`${baseUrl}${pathSuffix}`, {
@@ -305,6 +347,7 @@ export async function dispatchFeedbackFix(repo, item, triage, issueNumber, issue
       title: triage.title,
       summary: triage.summary,
       text: item.text || '',
+      body: item.text || triage.summary || '',
       transcript: triage.transcript || item.transcript || '',
       reasoning: triage.reasoning,
       confidence: triage.confidence,
@@ -340,11 +383,12 @@ export async function triageFeedback(item, dbStore, { baseUrl = '' } = {}) {
 
   const status = isAutoAct ? 'auto_acted' : 'queued_for_owner';
   const repo = resolveRepo(item.app);
+  const ghToken = githubTokenForRepo(repo);
   let githubIssueNumber = null;
   let githubIssueUrl = null;
   let githubDispatchSent = false;
 
-  if (process.env.GITHUB_TOKEN) {
+  if (ghToken) {
     const labels = isAutoAct
       ? ['feedback', 'auto-act', 'no-brainer']
       : ['feedback', 'needs-decision'];
@@ -352,6 +396,8 @@ export async function triageFeedback(item, dbStore, { baseUrl = '' } = {}) {
     if (issueRes.ok && issueRes.data) {
       githubIssueNumber = issueRes.data.number || null;
       githubIssueUrl = issueRes.data.html_url || null;
+    } else if (!issueRes.skipped) {
+      console.warn(`[triage] GitHub issue failed for ${repo}:`, issueRes.status, issueRes.reason);
     }
     if (isAutoAct) {
       const dispatchRes = await dispatchFeedbackFix(
@@ -362,6 +408,9 @@ export async function triageFeedback(item, dbStore, { baseUrl = '' } = {}) {
         githubIssueUrl
       );
       githubDispatchSent = Boolean(dispatchRes.ok);
+      if (!dispatchRes.ok && !dispatchRes.skipped) {
+        console.warn(`[triage] GitHub dispatch failed for ${repo}:`, dispatchRes.status, dispatchRes.reason);
+      }
     }
   }
 
@@ -377,7 +426,7 @@ export async function triageFeedback(item, dbStore, { baseUrl = '' } = {}) {
     suggestedFiles: triage.suggestedFiles,
     actionPlan: triage.actionPlan,
     status,
-    githubRepo: process.env.GITHUB_TOKEN ? repo : null,
+    githubRepo: ghToken ? repo : null,
     githubIssueNumber,
     githubIssueUrl,
     githubDispatchSent,
@@ -412,11 +461,12 @@ export async function triageFeedback(item, dbStore, { baseUrl = '' } = {}) {
 
 export async function executeOwnerApproval(item, dbStore, ownerNote = null) {
   const repo = item.githubRepo || resolveRepo(item.app);
+  const ghToken = githubTokenForRepo(repo);
   const triage = item.triage || {
     decision: item.decision || 'NEEDS_OWNER_DECISION',
     confidence: item.confidence ?? 0.75,
     riskLevel: item.riskLevel || 'medium',
-    title: item.title || `Owner Approved: ${item.id}`,
+    title: existingFallbackTitle(item),
     summary: item.summary || item.text || '',
     transcript: item.transcript || '',
     reasoning: item.reasoning || '',
@@ -429,7 +479,7 @@ export async function executeOwnerApproval(item, dbStore, ownerNote = null) {
   let githubDispatchSent = Boolean(item.githubDispatchSent);
   let githubStatus = { issueCreated: false, dispatchSent: false, reason: null };
 
-  if (process.env.GITHUB_TOKEN) {
+  if (ghToken) {
     if (!githubIssueNumber) {
       const issueRes = await createGitHubIssue(repo, item, triage, [
         'feedback',
@@ -465,11 +515,15 @@ export async function executeOwnerApproval(item, dbStore, ownerNote = null) {
   const updated = dbStore.decideFeedback(item.id, {
     status: 'approved',
     ownerNote,
-    githubRepo: process.env.GITHUB_TOKEN ? repo : item.githubRepo,
+    githubRepo: ghToken ? repo : item.githubRepo,
     githubIssueNumber,
     githubIssueUrl,
     githubDispatchSent,
   });
 
   return { item: updated, github: githubStatus };
+}
+
+function existingFallbackTitle(item) {
+  return item.title || `Owner Approved: ${item.id}`;
 }

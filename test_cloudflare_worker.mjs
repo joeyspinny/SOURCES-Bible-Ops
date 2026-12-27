@@ -4295,6 +4295,122 @@ async function runTests() {
       db9.sqlite.close();
     }
 
+    // 19. Connections: dedicated GITHUB_TOKEN_CONNECTIONS, no-brainer dispatch payload, branded Resend email
+    const db10 = createMockD1();
+    const pending10 = [];
+    const ctx10 = { waitUntil: (p) => pending10.push(p) };
+    const env10 = {
+      ...env,
+      DB: db10,
+      GITHUB_TOKEN: 'generic-token',
+      GITHUB_TOKEN_CONNECTIONS: 'connections-only-token',
+      GEMINI_API_KEY: 'test-gemini-key',
+    };
+    const call10 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+        env10,
+        ctx10
+      );
+    const originalFetch10 = globalThis.fetch;
+    const seenAuth = [];
+    const seenEmails = [];
+    globalThis.fetch = async (input, init = {}) => {
+      const u = typeof input === 'string' ? input : input.url;
+      if (u.includes('api.github.com/repos/')) {
+        seenAuth.push({
+          url: u,
+          auth: (init.headers || {}).Authorization || '',
+          body: init.body ? JSON.parse(String(init.body)) : null,
+        });
+      }
+      if (u.includes('api.resend.com')) {
+        seenEmails.push(JSON.parse(String(init.body)));
+      }
+      return originalFetch10(input, init);
+    };
+    try {
+      nextGeminiDecision = 'NO_BRAINER';
+      const fbNb = await call10('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'connections',
+          anonUserId: 'conn_nb_1',
+          sessionId: 'conn_nb_sess',
+          category: 'UI',
+          text: 'The compass button label has a typo',
+          context: { stage: 'landing' },
+        },
+      });
+      await Promise.all(pending10.splice(0));
+      assert.equal(fbNb.status, 201);
+      const nbJson = await fbNb.json();
+      assert.equal(nbJson.item.githubRepo, 'joeyspinny/connections-bible');
+      assert.equal(nbJson.item.githubDispatchSent, true);
+      const connCalls = seenAuth.filter((c) => c.url.includes('/repos/joeyspinny/connections-bible/'));
+      assert.ok(connCalls.length >= 2, 'issue + dispatch expected for connections repo');
+      assert.ok(
+        connCalls.every((c) => c.auth === 'Bearer connections-only-token'),
+        'Connections repo must use GITHUB_TOKEN_CONNECTIONS'
+      );
+      const dispatch = connCalls.find((c) => c.url.endsWith('/dispatches'));
+      assert.equal(dispatch.body.event_type, 'feedback-no-brainer');
+      assert.equal(dispatch.body.client_payload.app, 'connections');
+      assert.equal(dispatch.body.client_payload.riskLevel, 'low');
+      assert.ok(dispatch.body.client_payload.feedbackId);
+      assert.ok(dispatch.body.client_payload.title);
+      assert.ok('issueNumber' in dispatch.body.client_payload);
+      assert.ok('body' in dispatch.body.client_payload);
+
+      // Other apps keep using the generic token.
+      seenAuth.length = 0;
+      await call10('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'mobile',
+          anonUserId: 'mob_nb_1',
+          sessionId: 'mob_nb_sess',
+          category: 'UI',
+          text: 'Another typo in the header',
+        },
+      });
+      await Promise.all(pending10.splice(0));
+      const mobCalls = seenAuth.filter((c) => c.url.includes('/repos/joeyspinny/SOURCES-Bible-Mobile/'));
+      assert.ok(mobCalls.length >= 1);
+      assert.ok(mobCalls.every((c) => c.auth === 'Bearer generic-token'));
+
+      // Needs-decision Connections feedback sends branded owner email.
+      nextGeminiDecision = 'NEEDS_OWNER_DECISION';
+      seenEmails.length = 0;
+      await call10('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'connections',
+          anonUserId: 'conn_nd_1',
+          sessionId: 'conn_nd_sess',
+          category: 'Idea / UX',
+          text: 'Maybe make the whole app warmer',
+        },
+      });
+      await Promise.all(pending10.splice(0));
+      const decisionEmail = seenEmails.find((e) => String(e.subject).includes('NEEDS DECISION'));
+      assert.ok(decisionEmail, 'owner email must be sent for queued_for_owner');
+      assert.ok(String(decisionEmail.subject).startsWith('[Connections Bible · NEEDS DECISION]'));
+      assert.ok(String(decisionEmail.html).includes('CONNECTIONS BIBLE · FEEDBACK OPS'));
+      assert.ok(String(decisionEmail.html).includes('Approve &amp; Act'));
+      assert.ok(String(decisionEmail.html).includes('Dismiss'));
+    } finally {
+      globalThis.fetch = originalFetch10;
+      db10.sqlite.close();
+    }
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;
