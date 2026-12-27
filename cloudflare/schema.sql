@@ -382,3 +382,51 @@ CREATE TABLE IF NOT EXISTS improvement_likes (
 
 CREATE INDEX IF NOT EXISTS idx_improvement_likes_item ON improvement_likes(item_id);
 
+-- Connections Bible (connections-bible.pages.dev) optional accounts, reading state & shareable lists
+CREATE TABLE IF NOT EXISTS cb_users (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  display_name TEXT,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cb_magic_links (
+  token_hash TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_magic_links_email ON cb_magic_links(email);
+
+CREATE TABLE IF NOT EXISTS cb_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_sessions_user ON cb_sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS cb_user_state (
+  user_id TEXT PRIMARY KEY,
+  read_verses_json TEXT NOT NULL DEFAULT '[]',
+  unread_random_only INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cb_lists (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  share_slug TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  is_favorites INTEGER NOT NULL DEFAULT 0,
+  verses_json TEXT NOT NULL DEFAULT '[]',
+  is_public INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_lists_user ON cb_lists(user_id);

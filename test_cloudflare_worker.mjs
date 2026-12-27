@@ -4417,6 +4417,209 @@ async function runTests() {
       db10.sqlite.close();
     }
 
+    // 20. Connections Bible (/api/cb/*) — Magic-Link Auth, Sync & Shareable Lists
+    const db11 = createMockD1();
+    const env11 = { ...env, DB: db11, ALLOWED_ORIGINS: 'https://sources-bible.pages.dev' };
+    const call11 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+        env11,
+        { waitUntil: () => {} }
+      );
+    const originalFetch11 = globalThis.fetch;
+    const cbEmails = [];
+    globalThis.fetch = async (input, init = {}) => {
+      const u = typeof input === 'string' ? input : input.url;
+      if (u.includes('api.resend.com')) {
+        cbEmails.push(JSON.parse(String(init.body)));
+      }
+      return originalFetch11(input, init);
+    };
+    try {
+      // CORS preflight allows PUT + Authorization + connections-bible origin
+      const optRes = await call11('/api/cb/profile/sync', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://connections-bible.pages.dev' },
+      });
+      assert.equal(optRes.status, 204);
+      assert.equal(optRes.headers.get('Access-Control-Allow-Origin'), 'https://connections-bible.pages.dev');
+      assert.ok((optRes.headers.get('Access-Control-Allow-Methods') || '').includes('PUT'));
+      assert.ok((optRes.headers.get('Access-Control-Allow-Headers') || '').includes('Authorization'));
+
+      // Invalid email rejected
+      const badEmail = await call11('/api/cb/auth/request-magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { email: 'not-an-email' },
+      });
+      assert.equal(badEmail.status, 400);
+
+      // Request magic link with untrusted redirectUrl -> sanitized to connections-bible.pages.dev
+      const reqRes = await call11('/api/cb/auth/request-magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { email: 'Reader@Example.com', redirectUrl: 'https://evil.example.com/steal' },
+      });
+      assert.equal(reqRes.status, 200);
+      const reqJson = await reqRes.json();
+      assert.equal(reqJson.ok, true);
+      assert.equal(reqJson.emailSent, true);
+      assert.equal(reqJson.emailError, null);
+      assert.ok(!('token' in reqJson) && !('magicUrl' in reqJson), 'never expose raw token in API response');
+
+      assert.equal(cbEmails.length, 1);
+      assert.equal(cbEmails[0].subject, 'Sign in to Connections Bible');
+      const mTok = cbEmails[0].text.match(/https:\/\/connections-bible\.pages\.dev\/\?magic_token=([a-f0-9]{64})/);
+      assert.ok(mTok, `Expected sanitized magic link in email, got: ${cbEmails[0].text}`);
+      const magicTokenA = mTok[1];
+
+      // Verify magic link -> creates user, session & default Favorites
+      const verRes = await call11('/api/cb/auth/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { token: magicTokenA },
+      });
+      assert.equal(verRes.status, 200);
+      const verJson = await verRes.json();
+      assert.equal(verJson.ok, true);
+      assert.equal(verJson.user.email, 'reader@example.com');
+      assert.ok(verJson.sessionToken);
+      assert.ok(verJson.lists.some((l) => l.isFavorites && l.id === 'favorites'));
+      const tokA = verJson.sessionToken;
+
+      // Reusing same magic link fails
+      const reuseRes = await call11('/api/cb/auth/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { token: magicTokenA },
+      });
+      assert.equal(reuseRes.status, 401);
+
+      // /me requires valid token
+      assert.equal((await call11('/api/cb/auth/me')).status, 401);
+      const meRes = await call11('/api/cb/auth/me', {
+        headers: { Authorization: `Bearer ${tokA}` },
+      });
+      assert.equal(meRes.status, 200);
+      assert.equal((await meRes.json()).user.email, 'reader@example.com');
+
+      // Sync readVerses + lists (initial)
+      const sync1 = await (
+        await call11('/api/cb/profile/sync', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokA}` },
+          body: {
+            readVerses: ['ROM.8.32', 'JHN.3.16'],
+            unreadRandomOnly: true,
+            lists: [
+              { id: 'favorites', title: 'Favorites', isFavorites: true, verses: ['ROM.8.32'] },
+              { id: 'grace', title: 'Grace Verses', verses: ['ROM.8.32', 'EPH.2.8'] },
+            ],
+          },
+        })
+      ).json();
+      assert.equal(sync1.ok, true);
+      assert.deepEqual(sync1.state.readVerses.sort(), ['JHN.3.16', 'ROM.8.32']);
+      assert.equal(sync1.state.unreadRandomOnly, true);
+      assert.equal(sync1.lists.length, 2);
+
+      // Sync again with overlapping/different readVerses -> union merge never loses verses!
+      // Delete 'grace' and try deleting 'favorites' (must survive!)
+      const sync2 = await (
+        await call11('/api/cb/profile/sync', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokA}` },
+          body: {
+            readVerses: ['PSA.23.1'],
+            deletedListIds: ['grace', 'favorites'],
+          },
+        })
+      ).json();
+      assert.deepEqual(sync2.state.readVerses.sort(), ['JHN.3.16', 'PSA.23.1', 'ROM.8.32']);
+      assert.equal(sync2.lists.length, 1);
+      assert.equal(sync2.lists[0].id, 'favorites');
+      assert.equal(sync2.lists[0].verses[0], 'ROM.8.32');
+
+      // User B isolation check (both users have id='favorites' on client without colliding in D1)
+      await call11('/api/cb/auth/request-magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { email: 'second@example.com' },
+      });
+      const tokBMagic = cbEmails[1].text.match(/magic_token=([a-f0-9]{64})/)[1];
+      const verB = await (
+        await call11('/api/cb/auth/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { token: tokBMagic },
+        })
+      ).json();
+      const tokB = verB.sessionToken;
+      await call11('/api/cb/profile/sync', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokB}` },
+        body: {
+          lists: [{ id: 'favorites', title: 'Favorites', isFavorites: true, verses: ['GEN.1.1'] }],
+        },
+      });
+      const meA = await (await call11('/api/cb/auth/me', { headers: { Authorization: `Bearer ${tokA}` } })).json();
+      assert.deepEqual(meA.lists.find((l) => l.isFavorites).verses, ['ROM.8.32']);
+
+      // Share signed list + public GET
+      const shareSigned = await (
+        await call11('/api/cb/lists/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokA}` },
+          body: { id: 'hope', title: 'Hope Study', verses: ['ROM.8.28', 'HEB.11.1'] },
+        })
+      ).json();
+      assert.equal(shareSigned.ok, true);
+      assert.ok(shareSigned.shareSlug);
+      assert.equal(shareSigned.shareUrl, `https://connections-bible.pages.dev/?list=${shareSigned.shareSlug}`);
+
+      // Unsigned caller CANNOT overwrite signed user's shared list!
+      const attemptOverwrite = await (
+        await call11('/api/cb/lists/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { shareSlug: shareSigned.shareSlug, title: 'Hijacked', verses: ['BAD.1.1'] },
+        })
+      ).json();
+      assert.notEqual(attemptOverwrite.shareSlug, shareSigned.shareSlug);
+
+      const getSigned = await (await call11(`/api/cb/lists/${shareSigned.shareSlug}`)).json();
+      assert.equal(getSigned.ok, true);
+      assert.equal(getSigned.list.title, 'Hope Study');
+      assert.deepEqual(getSigned.list.verses, ['ROM.8.28', 'HEB.11.1']);
+
+      // Unsigned share works + GET 404 for unknown slug
+      const shareAnon = await (
+        await call11('/api/cb/lists/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { title: 'Anon List', verses: ['JHN.1.1'] },
+        })
+      ).json();
+      assert.equal(shareAnon.ok, true);
+      assert.equal((await call11('/api/cb/lists/doesnotexist')).status, 404);
+
+      // Logout invalidates session
+      assert.equal((await call11('/api/cb/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokA}` },
+      })).status, 200);
+      assert.equal((await call11('/api/cb/auth/me', {
+        headers: { Authorization: `Bearer ${tokA}` },
+      })).status, 401);
+    } finally {
+      globalThis.fetch = originalFetch11;
+      db11.sqlite.close();
+    }
+
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
   } finally {
     globalThis.fetch = originalFetch;

@@ -184,13 +184,27 @@ function base64ToUint8Array(b64) {
   return bytes;
 }
 
+function isAllowedConnectionsOrigin(origin) {
+  if (!origin) return false;
+  try {
+    const u = new URL(origin);
+    if (u.protocol === 'https:' && (u.hostname === 'connections-bible.pages.dev' || u.hostname.endsWith('.connections-bible.pages.dev'))) {
+      return true;
+    }
+    if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 function getCorsHeaders(request, env) {
   const configured = String(env.ALLOWED_ORIGINS || '*').trim();
   const reqOrigin = request.headers.get('Origin');
   let allowOrigin = '*';
   if (configured && configured !== '*') {
     const list = configured.split(',').map((s) => s.trim()).filter(Boolean);
-    if (reqOrigin && list.includes(reqOrigin)) {
+    if (reqOrigin && (list.includes(reqOrigin) || isAllowedConnectionsOrigin(reqOrigin))) {
       allowOrigin = reqOrigin;
     } else if (list.length > 0) {
       allowOrigin = list[0];
@@ -198,7 +212,7 @@ function getCorsHeaders(request, env) {
   }
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Superuser-Key',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -6246,6 +6260,318 @@ async function toggleImprovementLike(db, { itemId, authUser = null, anonUid = nu
   };
 }
 
+// ---------------------------------------------------------------------------
+// Connections Bible (/api/cb/*) Helpers — Magic-Link Auth, State & Share Lists
+// ---------------------------------------------------------------------------
+const ensuredCbSchemaDbs = new WeakSet();
+
+async function ensureCbSchema(db) {
+  if (!db || ensuredCbSchemaDbs.has(db)) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS cb_users (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE NOT NULL,
+      display_name TEXT,
+      created_at TEXT NOT NULL,
+      last_login_at TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS cb_magic_links (
+      token_hash TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_cb_magic_links_email ON cb_magic_links(email)`,
+    `CREATE TABLE IF NOT EXISTS cb_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_cb_sessions_user ON cb_sessions(user_id)`,
+    `CREATE TABLE IF NOT EXISTS cb_user_state (
+      user_id TEXT PRIMARY KEY,
+      read_verses_json TEXT NOT NULL DEFAULT '[]',
+      unread_random_only INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS cb_lists (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      share_slug TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      is_favorites INTEGER NOT NULL DEFAULT 0,
+      verses_json TEXT NOT NULL DEFAULT '[]',
+      is_public INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_cb_lists_user ON cb_lists(user_id)`,
+  ];
+  try {
+    if (typeof db.batch === 'function') {
+      await db.batch(statements.map((sql) => db.prepare(sql)));
+    } else {
+      for (const sql of statements) {
+        await db.prepare(sql).run();
+      }
+    }
+  } catch {
+    for (const sql of statements) {
+      try {
+        await db.prepare(sql).run();
+      } catch {}
+    }
+  }
+  ensuredCbSchemaDbs.add(db);
+}
+
+function sanitizeCbRedirectUrl(rawUrl) {
+  const fallback = 'https://connections-bible.pages.dev/';
+  if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+  try {
+    const u = new URL(rawUrl.trim());
+    const okHttps =
+      u.protocol === 'https:' &&
+      (u.hostname === 'connections-bible.pages.dev' || u.hostname.endsWith('.connections-bible.pages.dev'));
+    const okLocal =
+      u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+    if (!okHttps && !okLocal) return fallback;
+    u.search = '';
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return fallback;
+  }
+}
+
+function sanitizeCbListId(rawId) {
+  const s = String(rawId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '')
+    .slice(0, 64);
+  return s || null;
+}
+
+function stripCbUserPrefix(dbId, userId) {
+  const prefix = `${userId}:`;
+  if (typeof dbId === 'string' && dbId.startsWith(prefix)) {
+    return dbId.slice(prefix.length);
+  }
+  return String(dbId || '');
+}
+
+function parseJsonStringArray(raw, maxItems = 1000) {
+  try {
+    const arr = JSON.parse(String(raw || '[]'));
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const v of arr) {
+      const s = String(v || '').trim();
+      if (s && s.length <= 40 && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+        if (out.length >= maxItems) break;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function sanitizeCbVerses(rawArr, maxItems = 1000) {
+  if (!Array.isArray(rawArr)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const v of rawArr) {
+    const s = String(v || '').trim();
+    if (s && s.length <= 40 && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+      if (out.length >= maxItems) break;
+    }
+  }
+  return out;
+}
+
+const CB_SLUG_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
+function makeCbSlug(len = 8) {
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += CB_SLUG_ALPHABET[bytes[i] % CB_SLUG_ALPHABET.length];
+  }
+  return out;
+}
+
+async function generateUniqueCbSlug(db) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const candidate = makeCbSlug(8);
+    const hit = await db
+      .prepare(`SELECT 1 AS ok FROM cb_lists WHERE share_slug = ?`)
+      .bind(candidate)
+      .first();
+    if (!hit) return candidate;
+  }
+  return makeCbSlug(12);
+}
+
+async function getCbSessionUser(request, db) {
+  const rawToken = extractBearerToken(request);
+  if (!rawToken) return null;
+  const tokenHash = await sha256Hex(rawToken);
+  const row = await db
+    .prepare(
+      `SELECT s.token_hash, s.expires_at, u.id, u.email, u.display_name
+       FROM cb_sessions s
+       JOIN cb_users u ON u.id = s.user_id
+       WHERE s.token_hash = ?`
+    )
+    .bind(tokenHash)
+    .first();
+  if (!row) return null;
+  if (Date.parse(row.expires_at) <= Date.now()) {
+    await db.prepare(`DELETE FROM cb_sessions WHERE token_hash = ?`).bind(tokenHash).run().catch(() => null);
+    return null;
+  }
+  return {
+    tokenHash: row.token_hash,
+    user: {
+      id: row.id,
+      email: row.email,
+      displayName: row.display_name || null,
+    },
+  };
+}
+
+async function loadCbUserProfile(db, userId, fallbackIso = new Date().toISOString()) {
+  let stateRow = await db
+    .prepare(`SELECT read_verses_json, unread_random_only, updated_at FROM cb_user_state WHERE user_id = ?`)
+    .bind(userId)
+    .first();
+  if (!stateRow) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO cb_user_state (user_id, read_verses_json, unread_random_only, updated_at)
+         VALUES (?, '[]', 0, ?)`
+      )
+      .bind(userId, fallbackIso)
+      .run();
+    stateRow = { read_verses_json: '[]', unread_random_only: 0, updated_at: fallbackIso };
+  }
+
+  let listsRes = await db
+    .prepare(
+      `SELECT id, share_slug, title, is_favorites, verses_json, created_at, updated_at
+       FROM cb_lists
+       WHERE user_id = ?
+       ORDER BY is_favorites DESC, created_at ASC`
+    )
+    .bind(userId)
+    .all();
+
+  let listRows = listsRes?.results || [];
+  if (!listRows.some((r) => Number(r.is_favorites) === 1)) {
+    const favDbId = `${userId}:favorites`;
+    const favSlug = await generateUniqueCbSlug(db);
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO cb_lists (id, user_id, share_slug, title, is_favorites, verses_json, is_public, created_at, updated_at)
+         VALUES (?, ?, ?, 'Favorites', 1, '[]', 1, ?, ?)`
+      )
+      .bind(favDbId, userId, favSlug, fallbackIso, fallbackIso)
+      .run();
+    listsRes = await db
+      .prepare(
+        `SELECT id, share_slug, title, is_favorites, verses_json, created_at, updated_at
+         FROM cb_lists
+         WHERE user_id = ?
+         ORDER BY is_favorites DESC, created_at ASC`
+      )
+      .bind(userId)
+      .all();
+    listRows = listsRes?.results || [];
+  }
+
+  return {
+    state: {
+      readVerses: parseJsonStringArray(stateRow.read_verses_json, 32000),
+      unreadRandomOnly: Boolean(Number(stateRow.unread_random_only)),
+      updatedAt: stateRow.updated_at,
+    },
+    lists: listRows.map((r) => ({
+      id: stripCbUserPrefix(r.id, userId),
+      shareSlug: r.share_slug,
+      title: r.title,
+      isFavorites: Boolean(Number(r.is_favorites)),
+      verses: parseJsonStringArray(r.verses_json, 1000),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    })),
+  };
+}
+
+async function sendCbMagicLinkEmail(env, toEmail, magicUrl) {
+  const apiKey = env?.RESEND_API_KEY;
+  if (!apiKey) {
+    return { ok: false, skipped: true, reason: 'RESEND_API_KEY not configured' };
+  }
+  const from = String(env.EMAIL_FROM || 'SOURCES Bible Ops <onboarding@resend.dev>').trim();
+  const safeUrl = String(magicUrl)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const html = `<!doctype html>
+<html>
+<body style="margin:0;padding:32px 16px;background:#f7f6f2;color:#0a0a0a;font-family:Georgia,'Iowan Old Style',Palatino,serif;">
+  <div style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid rgba(10,10,10,0.1);border-radius:16px;padding:32px 28px;text-align:center;">
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#b68224;font-weight:700;margin-bottom:10px;">Connections Bible</div>
+    <h1 style="margin:0 0 12px;font-size:22px;font-weight:600;color:#0a0a0a;">Sign in to sync your Bible</h1>
+    <p style="margin:0 0 24px;font-size:15px;line-height:1.55;color:#4b5563;">Tap below to sync your reading progress, favorites, and custom verse lists across devices. This link expires in 15 minutes.</p>
+    <a href="${safeUrl}" style="display:inline-block;padding:13px 26px;border-radius:999px;background:#0a0a0a;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:14px;font-weight:600;text-decoration:none;">Sign In to Connections Bible &rarr;</a>
+    <p style="margin:24px 0 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:12px;color:#9ca3af;">If you didn't request this email, you can safely ignore it.</p>
+  </div>
+</body>
+</html>`;
+  const text = `Sign in to Connections Bible\n\nOpen this link to sync your reading progress, favorites, and lists (expires in 15 minutes):\n${magicUrl}\n\nIf you didn't request this email, you can ignore it.`;
+
+  const endpoint = String(env.RESEND_API_BASE || 'https://api.resend.com').replace(/\/$/, '') + '/emails';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [toEmail],
+        subject: 'Sign in to Connections Bible',
+        html,
+        text,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, status: res.status, reason: errText.slice(0, 250) };
+    }
+    const data = await res.json().catch(() => null);
+    return { ok: true, status: res.status, id: data?.id || null };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err).slice(0, 250) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const cors = getCorsHeaders(request, env);
@@ -10231,6 +10557,392 @@ export default {
           generatedAt: new Date().toISOString(),
           patches,
         });
+      }
+
+      // ------------------------------------------------------------------
+      // Connections Bible (/api/cb/*) — Magic-Link Auth, Profile Sync & Lists
+      // ------------------------------------------------------------------
+      if (pathname.startsWith('/api/cb/')) {
+        await ensureCbSchema(db);
+
+        // POST /api/cb/auth/request-magic-link
+        if (request.method === 'POST' && pathname === '/api/cb/auth/request-magic-link') {
+          const body = await readJsonLimited(request, 16 * 1024);
+          const email = String(body.email || '').trim().toLowerCase();
+          if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return jsonResponse(request, env, 400, { ok: false, error: 'Please enter a valid email address' });
+          }
+          const redirectBase = sanitizeCbRedirectUrl(body.redirectUrl);
+          const rawToken = randomHex(32);
+          const tokenHash = await sha256Hex(rawToken);
+          const nowIso = new Date().toISOString();
+          const expiresIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+          await db
+            .prepare(
+              `INSERT INTO cb_magic_links (token_hash, email, expires_at, used_at, created_at)
+               VALUES (?, ?, ?, NULL, ?)`
+            )
+            .bind(tokenHash, email, expiresIso, nowIso)
+            .run();
+
+          const sep = redirectBase.includes('?') ? '&' : '?';
+          const magicUrl = `${redirectBase}${sep}magic_token=${encodeURIComponent(rawToken)}`;
+          const emailRes = await sendCbMagicLinkEmail(env, email, magicUrl);
+
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            emailSent: Boolean(emailRes.ok),
+            emailError: emailRes.ok ? null : emailRes.reason || 'Email delivery failed',
+          });
+        }
+
+        // POST /api/cb/auth/verify
+        if (request.method === 'POST' && pathname === '/api/cb/auth/verify') {
+          const body = await readJsonLimited(request, 16 * 1024);
+          const rawToken = String(body.token || '').trim();
+          if (!rawToken) {
+            return jsonResponse(request, env, 400, { ok: false, error: 'Missing magic token' });
+          }
+          const tokenHash = await sha256Hex(rawToken);
+          const linkRow = await db
+            .prepare(`SELECT token_hash, email, expires_at, used_at FROM cb_magic_links WHERE token_hash = ?`)
+            .bind(tokenHash)
+            .first();
+          if (!linkRow) {
+            return jsonResponse(request, env, 401, { ok: false, error: 'Invalid sign-in link' });
+          }
+          if (linkRow.used_at) {
+            return jsonResponse(request, env, 401, { ok: false, error: 'This sign-in link has already been used' });
+          }
+          if (Date.parse(linkRow.expires_at) <= Date.now()) {
+            return jsonResponse(request, env, 401, { ok: false, error: 'This sign-in link has expired' });
+          }
+
+          const nowIso = new Date().toISOString();
+          const markUsed = await db
+            .prepare(`UPDATE cb_magic_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`)
+            .bind(nowIso, tokenHash)
+            .run();
+          if ((markUsed?.meta?.changes ?? 1) === 0) {
+            return jsonResponse(request, env, 401, { ok: false, error: 'This sign-in link has already been used' });
+          }
+
+          const email = String(linkRow.email).trim().toLowerCase();
+          let userRow = await db
+            .prepare(`SELECT id, email, display_name FROM cb_users WHERE email = ?`)
+            .bind(email)
+            .first();
+          if (!userRow) {
+            const newUserId = `cbu_${randomHex(12)}`;
+            await db
+              .prepare(
+                `INSERT INTO cb_users (id, email, display_name, created_at, last_login_at)
+                 VALUES (?, ?, NULL, ?, ?)`
+              )
+              .bind(newUserId, email, nowIso, nowIso)
+              .run();
+            userRow = { id: newUserId, email, display_name: null };
+          } else {
+            await db
+              .prepare(`UPDATE cb_users SET last_login_at = ? WHERE id = ?`)
+              .bind(nowIso, userRow.id)
+              .run();
+          }
+
+          const sessionToken = randomHex(32);
+          const sessionHash = await sha256Hex(sessionToken);
+          const sessionExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+          await db
+            .prepare(
+              `INSERT INTO cb_sessions (token_hash, user_id, expires_at, created_at)
+               VALUES (?, ?, ?, ?)`
+            )
+            .bind(sessionHash, userRow.id, sessionExpires, nowIso)
+            .run();
+
+          const { state, lists } = await loadCbUserProfile(db, userRow.id, nowIso);
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            sessionToken,
+            user: {
+              id: userRow.id,
+              email: userRow.email,
+              displayName: userRow.display_name || null,
+            },
+            state,
+            lists,
+          });
+        }
+
+        // GET /api/cb/auth/me
+        if (request.method === 'GET' && pathname === '/api/cb/auth/me') {
+          const auth = await getCbSessionUser(request, db);
+          if (!auth) {
+            return jsonResponse(request, env, 401, { ok: false, error: 'Unauthorized' });
+          }
+          const { state, lists } = await loadCbUserProfile(db, auth.user.id);
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            user: auth.user,
+            state,
+            lists,
+          });
+        }
+
+        // POST /api/cb/auth/logout
+        if (request.method === 'POST' && pathname === '/api/cb/auth/logout') {
+          const rawToken = extractBearerToken(request);
+          if (rawToken) {
+            const sessionHash = await sha256Hex(rawToken);
+            await db.prepare(`DELETE FROM cb_sessions WHERE token_hash = ?`).bind(sessionHash).run();
+          }
+          return jsonResponse(request, env, 200, { ok: true });
+        }
+
+        // PUT /api/cb/profile/sync
+        if (request.method === 'PUT' && pathname === '/api/cb/profile/sync') {
+          const auth = await getCbSessionUser(request, db);
+          if (!auth) {
+            return jsonResponse(request, env, 401, { ok: false, error: 'Unauthorized' });
+          }
+          const body = await readJsonLimited(request, 2 * 1024 * 1024);
+          const nowIso = new Date().toISOString();
+          const userId = auth.user.id;
+
+          // 1. Merge readVerses as set union (never lose read verses) + unreadRandomOnly
+          const existingStateRow = await db
+            .prepare(`SELECT read_verses_json, unread_random_only, updated_at FROM cb_user_state WHERE user_id = ?`)
+            .bind(userId)
+            .first();
+          const mergedSet = new Set(parseJsonStringArray(existingStateRow?.read_verses_json, 32000));
+          if (Array.isArray(body.readVerses)) {
+            for (const v of body.readVerses) {
+              const s = String(v || '').trim();
+              if (s && s.length <= 40 && mergedSet.size < 32000) mergedSet.add(s);
+            }
+          }
+          const nextReadVerses = Array.from(mergedSet);
+          const nextUnreadOnly =
+            typeof body.unreadRandomOnly === 'boolean'
+              ? body.unreadRandomOnly
+                ? 1
+                : 0
+              : existingStateRow
+                ? Number(existingStateRow.unread_random_only ? 1 : 0)
+                : 0;
+
+          await db
+            .prepare(
+              `INSERT INTO cb_user_state (user_id, read_verses_json, unread_random_only, updated_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(user_id) DO UPDATE SET
+                 read_verses_json = excluded.read_verses_json,
+                 unread_random_only = excluded.unread_random_only,
+                 updated_at = excluded.updated_at`
+            )
+            .bind(userId, JSON.stringify(nextReadVerses), nextUnreadOnly, nowIso)
+            .run();
+
+          // 2. Delete explicitly deleted non-favorites lists owned by this user
+          if (Array.isArray(body.deletedListIds)) {
+            for (const delIdRaw of body.deletedListIds.slice(0, 100)) {
+              const cleanDelId = sanitizeCbListId(delIdRaw);
+              if (!cleanDelId || cleanDelId === 'favorites') continue;
+              const dbDelId = `${userId}:${cleanDelId}`;
+              await db
+                .prepare(`DELETE FROM cb_lists WHERE id = ? AND user_id = ? AND is_favorites = 0`)
+                .bind(dbDelId, userId)
+                .run();
+            }
+          }
+
+          // 3. Upsert incoming lists (namespaced by userId so primary keys never collide)
+          if (Array.isArray(body.lists)) {
+            for (const rawList of body.lists.slice(0, 100)) {
+              if (!rawList || typeof rawList !== 'object') continue;
+              const isFav = Boolean(rawList.isFavorites || rawList.id === 'favorites');
+              const cleanId = isFav ? 'favorites' : sanitizeCbListId(rawList.id) || `lst_${randomHex(6)}`;
+              const dbId = `${userId}:${cleanId}`;
+              const title = String(rawList.title || (isFav ? 'Favorites' : 'Untitled List'))
+                .trim()
+                .slice(0, 120) || (isFav ? 'Favorites' : 'Untitled List');
+              const verses = sanitizeCbVerses(rawList.verses, 1000);
+              const existingList = await db
+                .prepare(`SELECT id, share_slug, user_id, created_at FROM cb_lists WHERE id = ?`)
+                .bind(dbId)
+                .first();
+
+              let shareSlug = existingList?.share_slug || null;
+              if (!shareSlug && rawList.shareSlug && /^[a-zA-Z0-9_-]{4,64}$/.test(String(rawList.shareSlug))) {
+                const candidate = String(rawList.shareSlug);
+                const conflict = await db
+                  .prepare(`SELECT id, user_id FROM cb_lists WHERE share_slug = ?`)
+                  .bind(candidate)
+                  .first();
+                if (!conflict || (conflict.user_id === userId && conflict.id === dbId)) {
+                  shareSlug = candidate;
+                }
+              }
+              if (!shareSlug) {
+                shareSlug = await generateUniqueCbSlug(db);
+              }
+
+              const createdAt = existingList?.created_at || nowIso;
+              const updatedAt = rawList.updatedAt && !Number.isNaN(Date.parse(String(rawList.updatedAt)))
+                ? new Date(String(rawList.updatedAt)).toISOString()
+                : nowIso;
+
+              await db
+                .prepare(
+                  `INSERT INTO cb_lists (id, user_id, share_slug, title, is_favorites, verses_json, is_public, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     title = excluded.title,
+                     is_favorites = excluded.is_favorites,
+                     verses_json = excluded.verses_json,
+                     updated_at = excluded.updated_at
+                   WHERE cb_lists.user_id = excluded.user_id`
+                )
+                .bind(dbId, userId, shareSlug, title, isFav ? 1 : 0, JSON.stringify(verses), createdAt, updatedAt)
+                .run();
+            }
+          }
+
+          const { state, lists } = await loadCbUserProfile(db, userId, nowIso);
+          return jsonResponse(request, env, 200, { ok: true, state, lists });
+        }
+
+        // POST /api/cb/lists/share (public or authenticated)
+        if (request.method === 'POST' && pathname === '/api/cb/lists/share') {
+          const auth = await getCbSessionUser(request, db);
+          const body = await readJsonLimited(request, 256 * 1024);
+          const title = String(body.title || '').trim().slice(0, 120);
+          if (!title) {
+            return jsonResponse(request, env, 400, { ok: false, error: 'List title is required' });
+          }
+          const verses = sanitizeCbVerses(body.verses, 500);
+          const nowIso = new Date().toISOString();
+          const requestedSlug =
+            typeof body.shareSlug === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(body.shareSlug.trim())
+              ? body.shareSlug.trim()
+              : null;
+
+          let rowId;
+          let userId = null;
+          let shareSlug = null;
+          let isFav = Boolean(body.isFavorites || body.id === 'favorites');
+          let createdAt = nowIso;
+
+          if (auth) {
+            userId = auth.user.id;
+            const cleanId = isFav ? 'favorites' : sanitizeCbListId(body.id) || `lst_${randomHex(6)}`;
+            rowId = `${userId}:${cleanId}`;
+            const existing = await db
+              .prepare(`SELECT id, share_slug, created_at FROM cb_lists WHERE id = ? AND user_id = ?`)
+              .bind(rowId, userId)
+              .first();
+            if (existing) {
+              shareSlug = existing.share_slug;
+              createdAt = existing.created_at || nowIso;
+            } else if (requestedSlug) {
+              const conflict = await db
+                .prepare(`SELECT id FROM cb_lists WHERE share_slug = ?`)
+                .bind(requestedSlug)
+                .first();
+              shareSlug = conflict ? await generateUniqueCbSlug(db) : requestedSlug;
+            } else {
+              shareSlug = await generateUniqueCbSlug(db);
+            }
+
+            await db
+              .prepare(
+                `INSERT INTO cb_lists (id, user_id, share_slug, title, is_favorites, verses_json, is_public, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                   title = excluded.title,
+                   verses_json = excluded.verses_json,
+                   is_public = 1,
+                   updated_at = excluded.updated_at
+                 WHERE cb_lists.user_id = excluded.user_id`
+              )
+              .bind(rowId, userId, shareSlug, title, isFav ? 1 : 0, JSON.stringify(verses), createdAt, nowIso)
+              .run();
+          } else {
+            // Anonymous share: only update an existing anonymous row if shareSlug matches and user_id IS NULL
+            let existingAnon = null;
+            if (requestedSlug) {
+              existingAnon = await db
+                .prepare(`SELECT id, share_slug, user_id, created_at FROM cb_lists WHERE share_slug = ?`)
+                .bind(requestedSlug)
+                .first();
+            }
+            if (existingAnon && existingAnon.user_id === null) {
+              rowId = existingAnon.id;
+              shareSlug = existingAnon.share_slug;
+              createdAt = existingAnon.created_at || nowIso;
+              await db
+                .prepare(
+                  `UPDATE cb_lists SET title = ?, verses_json = ?, is_public = 1, updated_at = ?
+                   WHERE id = ? AND user_id IS NULL`
+                )
+                .bind(title, JSON.stringify(verses), nowIso, rowId)
+                .run();
+            } else {
+              shareSlug = await generateUniqueCbSlug(db);
+              rowId = `cb_pub_${shareSlug}`;
+              isFav = false;
+              await db
+                .prepare(
+                  `INSERT INTO cb_lists (id, user_id, share_slug, title, is_favorites, verses_json, is_public, created_at, updated_at)
+                   VALUES (?, NULL, ?, ?, 0, ?, 1, ?, ?)`
+                )
+                .bind(rowId, shareSlug, title, JSON.stringify(verses), nowIso, nowIso)
+                .run();
+            }
+          }
+
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            shareSlug,
+            shareUrl: `https://connections-bible.pages.dev/?list=${shareSlug}`,
+            list: {
+              id: auth ? stripCbUserPrefix(rowId, auth.user.id) : rowId,
+              shareSlug,
+              title,
+              isFavorites: isFav,
+              verses,
+              createdAt,
+              updatedAt: nowIso,
+            },
+          });
+        }
+
+        // GET /api/cb/lists/:slug (public)
+        const cbListMatch = pathname.match(/^\/api\/cb\/lists\/([a-zA-Z0-9_-]{4,64})$/);
+        if (request.method === 'GET' && cbListMatch && cbListMatch[1] !== 'share') {
+          const slug = cbListMatch[1];
+          const row = await db
+            .prepare(
+              `SELECT share_slug, title, verses_json, updated_at FROM cb_lists WHERE share_slug = ? AND is_public = 1`
+            )
+            .bind(slug)
+            .first();
+          if (!row) {
+            return jsonResponse(request, env, 404, { ok: false, error: 'Shared list not found' });
+          }
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            list: {
+              shareSlug: row.share_slug,
+              title: row.title,
+              verses: parseJsonStringArray(row.verses_json, 1000),
+              updatedAt: row.updated_at,
+            },
+          });
+        }
+
+        return jsonResponse(request, env, 404, { ok: false, error: 'Not found' });
       }
 
       // Admin-protected routes
