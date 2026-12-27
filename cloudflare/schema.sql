@@ -430,3 +430,16 @@ CREATE TABLE IF NOT EXISTS cb_lists (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cb_lists_user ON cb_lists(user_id);
+
+CREATE TABLE IF NOT EXISTS cb_trails (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  share_slug TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  is_public INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_trails_user ON cb_trails(user_id);

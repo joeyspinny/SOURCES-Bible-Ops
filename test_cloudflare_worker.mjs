@@ -4607,6 +4607,102 @@ async function runTests() {
       assert.equal(shareAnon.ok, true);
       assert.equal((await call11('/api/cb/lists/doesnotexist')).status, 404);
 
+      // Saved Trails sync + multi-user isolation + deletedTrailIds
+      assert.ok(Array.isArray(verJson.trails));
+      assert.ok(Array.isArray(meA.trails));
+      const trailSyncA = await (
+        await call11('/api/cb/profile/sync', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokA}` },
+          body: {
+            trails: [
+              {
+                id: 't1',
+                title: 'Romans 8 → John 3',
+                steps: [
+                  { verseId: 'ROM.8.32' },
+                  { verseId: 'ROM.8.33', via: 'next' },
+                  { verseId: 'JHN.3.16', via: 'xref', category: 'Person', label: "God's Son" },
+                  { verseId: 'REV.18.2', via: 'word', word: 'babylon' },
+                ],
+              },
+              {
+                id: 't2',
+                title: 'Temporary Trail',
+                steps: [{ verseId: 'GEN.1.1' }],
+              },
+            ],
+          },
+        })
+      ).json();
+      assert.equal(trailSyncA.ok, true);
+      assert.equal(trailSyncA.trails.length, 2);
+      const t1Slug = trailSyncA.trails.find((t) => t.id === 't1').shareSlug;
+      assert.ok(t1Slug);
+
+      // Delete t2 via deletedTrailIds; t1 survives with same shareSlug
+      const trailSyncA2 = await (
+        await call11('/api/cb/profile/sync', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokA}` },
+          body: { deletedTrailIds: ['t2'] },
+        })
+      ).json();
+      assert.equal(trailSyncA2.trails.length, 1);
+      assert.equal(trailSyncA2.trails[0].id, 't1');
+      assert.equal(trailSyncA2.trails[0].shareSlug, t1Slug);
+
+      // User B using same client id 't1' stays isolated
+      await call11('/api/cb/profile/sync', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokB}` },
+        body: { trails: [{ id: 't1', title: 'User B Trail', steps: [{ verseId: 'PSA.23.1' }] }] },
+      });
+      const meAAfterB = await (await call11('/api/cb/auth/me', { headers: { Authorization: `Bearer ${tokA}` } })).json();
+      assert.equal(meAAfterB.trails.find((t) => t.id === 't1').title, 'Romans 8 → John 3');
+
+      // Share signed trail + overwrite protection + public GET + validation + 404
+      assert.equal((await call11('/api/cb/trails/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { title: 'Empty Trail', steps: [] },
+      })).status, 400);
+
+      const shareTrailSigned = await (
+        await call11('/api/cb/trails/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokA}` },
+          body: {
+            id: 't1',
+            title: 'Romans 8 → John 3 (Updated)',
+            steps: [
+              { verseId: 'ROM.8.32' },
+              { verseId: 'JHN.3.16', via: 'xref', category: 'Person', label: "God's Son" },
+            ],
+          },
+        })
+      ).json();
+      assert.equal(shareTrailSigned.ok, true);
+      assert.equal(shareTrailSigned.shareSlug, t1Slug, 'signed share must preserve existing trail shareSlug');
+      assert.equal(shareTrailSigned.shareUrl, `https://connections-bible.pages.dev/?trail=${t1Slug}`);
+
+      const hijackTrail = await (
+        await call11('/api/cb/trails/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { shareSlug: t1Slug, title: 'Hijacked', steps: [{ verseId: 'BAD.1.1' }] },
+        })
+      ).json();
+      assert.notEqual(hijackTrail.shareSlug, t1Slug);
+
+      const getTrail = await (await call11(`/api/cb/trails/${t1Slug}`)).json();
+      assert.equal(getTrail.ok, true);
+      assert.equal(getTrail.trail.title, 'Romans 8 → John 3 (Updated)');
+      assert.equal(getTrail.trail.steps.length, 2);
+      assert.equal(getTrail.trail.steps[1].category, 'Person');
+      assert.equal(getTrail.trail.steps[1].label, "God's Son");
+      assert.equal((await call11('/api/cb/trails/doesnotexist')).status, 404);
+
       // Logout invalidates session
       assert.equal((await call11('/api/cb/auth/logout', {
         method: 'POST',
