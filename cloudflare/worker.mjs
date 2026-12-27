@@ -6308,6 +6308,17 @@ async function ensureCbSchema(db) {
       updated_at TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_cb_lists_user ON cb_lists(user_id)`,
+    `CREATE TABLE IF NOT EXISTS cb_trails (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      share_slug TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      steps_json TEXT NOT NULL DEFAULT '[]',
+      is_public INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_cb_trails_user ON cb_trails(user_id)`,
   ];
   try {
     if (typeof db.batch === 'function') {
@@ -6420,6 +6431,52 @@ async function generateUniqueCbSlug(db) {
   return makeCbSlug(12);
 }
 
+async function generateUniqueCbTrailSlug(db) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const candidate = makeCbSlug(8);
+    const hit = await db
+      .prepare(`SELECT 1 AS ok FROM cb_trails WHERE share_slug = ?`)
+      .bind(candidate)
+      .first();
+    if (!hit) return candidate;
+  }
+  return makeCbSlug(12);
+}
+
+function sanitizeCbTrailSteps(rawArr, maxItems = 200) {
+  if (!Array.isArray(rawArr)) return [];
+  const out = [];
+  for (const item of rawArr) {
+    if (!item || typeof item !== 'object') continue;
+    const verseId = String(item.verseId || '').trim().slice(0, 40);
+    if (!verseId) continue;
+    const step = { verseId };
+    if (item.via !== undefined && item.via !== null && String(item.via).trim()) {
+      step.via = String(item.via).trim().slice(0, 32);
+    }
+    if (item.label !== undefined && item.label !== null && String(item.label).trim()) {
+      step.label = String(item.label).trim().slice(0, 80);
+    }
+    if (item.category !== undefined && item.category !== null && String(item.category).trim()) {
+      step.category = String(item.category).trim().slice(0, 40);
+    }
+    if (item.word !== undefined && item.word !== null && String(item.word).trim()) {
+      step.word = String(item.word).trim().slice(0, 60);
+    }
+    out.push(step);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function parseCbTrailSteps(raw, maxItems = 200) {
+  try {
+    return sanitizeCbTrailSteps(JSON.parse(String(raw || '[]')), maxItems);
+  } catch {
+    return [];
+  }
+}
+
 async function getCbSessionUser(request, db) {
   const rawToken = extractBearerToken(request);
   if (!rawToken) return null;
@@ -6497,6 +6554,17 @@ async function loadCbUserProfile(db, userId, fallbackIso = new Date().toISOStrin
     listRows = listsRes?.results || [];
   }
 
+  const trailsRes = await db
+    .prepare(
+      `SELECT id, share_slug, title, steps_json, created_at, updated_at
+       FROM cb_trails
+       WHERE user_id = ?
+       ORDER BY updated_at DESC, created_at DESC`
+    )
+    .bind(userId)
+    .all();
+  const trailRows = trailsRes?.results || [];
+
   return {
     state: {
       readVerses: parseJsonStringArray(stateRow.read_verses_json, 32000),
@@ -6509,6 +6577,14 @@ async function loadCbUserProfile(db, userId, fallbackIso = new Date().toISOStrin
       title: r.title,
       isFavorites: Boolean(Number(r.is_favorites)),
       verses: parseJsonStringArray(r.verses_json, 1000),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    })),
+    trails: trailRows.map((r) => ({
+      id: stripCbUserPrefix(r.id, userId),
+      shareSlug: r.share_slug,
+      title: r.title,
+      steps: parseCbTrailSteps(r.steps_json, 200),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     })),
@@ -10661,7 +10737,7 @@ export default {
             .bind(sessionHash, userRow.id, sessionExpires, nowIso)
             .run();
 
-          const { state, lists } = await loadCbUserProfile(db, userRow.id, nowIso);
+          const { state, lists, trails } = await loadCbUserProfile(db, userRow.id, nowIso);
           return jsonResponse(request, env, 200, {
             ok: true,
             sessionToken,
@@ -10672,6 +10748,7 @@ export default {
             },
             state,
             lists,
+            trails,
           });
         }
 
@@ -10681,12 +10758,13 @@ export default {
           if (!auth) {
             return jsonResponse(request, env, 401, { ok: false, error: 'Unauthorized' });
           }
-          const { state, lists } = await loadCbUserProfile(db, auth.user.id);
+          const { state, lists, trails } = await loadCbUserProfile(db, auth.user.id);
           return jsonResponse(request, env, 200, {
             ok: true,
             user: auth.user,
             state,
             lists,
+            trails,
           });
         }
 
@@ -10809,8 +10887,69 @@ export default {
             }
           }
 
-          const { state, lists } = await loadCbUserProfile(db, userId, nowIso);
-          return jsonResponse(request, env, 200, { ok: true, state, lists });
+          // 4. Delete explicitly deleted trails owned by this user
+          if (Array.isArray(body.deletedTrailIds)) {
+            for (const delIdRaw of body.deletedTrailIds.slice(0, 100)) {
+              const cleanDelId = sanitizeCbListId(delIdRaw);
+              if (!cleanDelId) continue;
+              const dbDelId = `${userId}:${cleanDelId}`;
+              await db
+                .prepare(`DELETE FROM cb_trails WHERE id = ? AND user_id = ?`)
+                .bind(dbDelId, userId)
+                .run();
+            }
+          }
+
+          // 5. Upsert incoming trails (namespaced by userId so primary keys never collide)
+          if (Array.isArray(body.trails)) {
+            for (const rawTrail of body.trails.slice(0, 100)) {
+              if (!rawTrail || typeof rawTrail !== 'object') continue;
+              const cleanId = sanitizeCbListId(rawTrail.id) || `trl_${randomHex(6)}`;
+              const dbId = `${userId}:${cleanId}`;
+              const title = String(rawTrail.title || 'Saved Trail').trim().slice(0, 120) || 'Saved Trail';
+              const steps = sanitizeCbTrailSteps(rawTrail.steps, 200);
+              const existingTrail = await db
+                .prepare(`SELECT id, share_slug, user_id, created_at FROM cb_trails WHERE id = ?`)
+                .bind(dbId)
+                .first();
+
+              let shareSlug = existingTrail?.share_slug || null;
+              if (!shareSlug && rawTrail.shareSlug && /^[a-zA-Z0-9_-]{4,64}$/.test(String(rawTrail.shareSlug))) {
+                const candidate = String(rawTrail.shareSlug);
+                const conflict = await db
+                  .prepare(`SELECT id, user_id FROM cb_trails WHERE share_slug = ?`)
+                  .bind(candidate)
+                  .first();
+                if (!conflict || (conflict.user_id === userId && conflict.id === dbId)) {
+                  shareSlug = candidate;
+                }
+              }
+              if (!shareSlug) {
+                shareSlug = await generateUniqueCbTrailSlug(db);
+              }
+
+              const createdAt = existingTrail?.created_at || nowIso;
+              const updatedAt = rawTrail.updatedAt && !Number.isNaN(Date.parse(String(rawTrail.updatedAt)))
+                ? new Date(String(rawTrail.updatedAt)).toISOString()
+                : nowIso;
+
+              await db
+                .prepare(
+                  `INSERT INTO cb_trails (id, user_id, share_slug, title, steps_json, is_public, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     title = excluded.title,
+                     steps_json = excluded.steps_json,
+                     updated_at = excluded.updated_at
+                   WHERE cb_trails.user_id = excluded.user_id`
+                )
+                .bind(dbId, userId, shareSlug, title, JSON.stringify(steps), createdAt, updatedAt)
+                .run();
+            }
+          }
+
+          const { state, lists, trails } = await loadCbUserProfile(db, userId, nowIso);
+          return jsonResponse(request, env, 200, { ok: true, state, lists, trails });
         }
 
         // POST /api/cb/lists/share (public or authenticated)
@@ -10937,6 +11076,134 @@ export default {
               shareSlug: row.share_slug,
               title: row.title,
               verses: parseJsonStringArray(row.verses_json, 1000),
+              updatedAt: row.updated_at,
+            },
+          });
+        }
+
+        // POST /api/cb/trails/share (public or authenticated)
+        if (request.method === 'POST' && pathname === '/api/cb/trails/share') {
+          const auth = await getCbSessionUser(request, db);
+          const body = await readJsonLimited(request, 256 * 1024);
+          const title = String(body.title || '').trim().slice(0, 120);
+          if (!title) {
+            return jsonResponse(request, env, 400, { ok: false, error: 'Trail title is required' });
+          }
+          const steps = sanitizeCbTrailSteps(body.steps, 200);
+          if (steps.length === 0) {
+            return jsonResponse(request, env, 400, { ok: false, error: 'At least one trail step is required' });
+          }
+          const nowIso = new Date().toISOString();
+          const requestedSlug =
+            typeof body.shareSlug === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(body.shareSlug.trim())
+              ? body.shareSlug.trim()
+              : null;
+
+          let rowId;
+          let shareSlug = null;
+          let createdAt = nowIso;
+
+          if (auth) {
+            const userId = auth.user.id;
+            const cleanId = sanitizeCbListId(body.id) || `trl_${randomHex(6)}`;
+            rowId = `${userId}:${cleanId}`;
+            const existing = await db
+              .prepare(`SELECT id, share_slug, created_at FROM cb_trails WHERE id = ? AND user_id = ?`)
+              .bind(rowId, userId)
+              .first();
+            if (existing) {
+              shareSlug = existing.share_slug;
+              createdAt = existing.created_at || nowIso;
+            } else if (requestedSlug) {
+              const conflict = await db
+                .prepare(`SELECT id FROM cb_trails WHERE share_slug = ?`)
+                .bind(requestedSlug)
+                .first();
+              shareSlug = conflict ? await generateUniqueCbTrailSlug(db) : requestedSlug;
+            } else {
+              shareSlug = await generateUniqueCbTrailSlug(db);
+            }
+
+            await db
+              .prepare(
+                `INSERT INTO cb_trails (id, user_id, share_slug, title, steps_json, is_public, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                   title = excluded.title,
+                   steps_json = excluded.steps_json,
+                   is_public = 1,
+                   updated_at = excluded.updated_at
+                 WHERE cb_trails.user_id = excluded.user_id`
+              )
+              .bind(rowId, userId, shareSlug, title, JSON.stringify(steps), createdAt, nowIso)
+              .run();
+          } else {
+            // Anonymous share: only update an existing anonymous row if shareSlug matches and user_id IS NULL
+            let existingAnon = null;
+            if (requestedSlug) {
+              existingAnon = await db
+                .prepare(`SELECT id, share_slug, user_id, created_at FROM cb_trails WHERE share_slug = ?`)
+                .bind(requestedSlug)
+                .first();
+            }
+            if (existingAnon && existingAnon.user_id === null) {
+              rowId = existingAnon.id;
+              shareSlug = existingAnon.share_slug;
+              createdAt = existingAnon.created_at || nowIso;
+              await db
+                .prepare(
+                  `UPDATE cb_trails SET title = ?, steps_json = ?, is_public = 1, updated_at = ?
+                   WHERE id = ? AND user_id IS NULL`
+                )
+                .bind(title, JSON.stringify(steps), nowIso, rowId)
+                .run();
+            } else {
+              shareSlug = await generateUniqueCbTrailSlug(db);
+              rowId = `cb_trl_${shareSlug}`;
+              await db
+                .prepare(
+                  `INSERT INTO cb_trails (id, user_id, share_slug, title, steps_json, is_public, created_at, updated_at)
+                   VALUES (?, NULL, ?, ?, ?, 1, ?, ?)`
+                )
+                .bind(rowId, shareSlug, title, JSON.stringify(steps), nowIso, nowIso)
+                .run();
+            }
+          }
+
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            shareSlug,
+            shareUrl: `https://connections-bible.pages.dev/?trail=${shareSlug}`,
+            trail: {
+              id: auth ? stripCbUserPrefix(rowId, auth.user.id) : rowId,
+              shareSlug,
+              title,
+              steps,
+              createdAt,
+              updatedAt: nowIso,
+            },
+          });
+        }
+
+        // GET /api/cb/trails/:slug (public)
+        const cbTrailMatch = pathname.match(/^\/api\/cb\/trails\/([a-zA-Z0-9_-]{4,64})$/);
+        if (request.method === 'GET' && cbTrailMatch && cbTrailMatch[1] !== 'share') {
+          const slug = cbTrailMatch[1];
+          const row = await db
+            .prepare(
+              `SELECT share_slug, title, steps_json, updated_at FROM cb_trails WHERE share_slug = ? AND is_public = 1`
+            )
+            .bind(slug)
+            .first();
+          if (!row) {
+            return jsonResponse(request, env, 404, { ok: false, error: 'Shared trail not found' });
+          }
+          return jsonResponse(request, env, 200, {
+            ok: true,
+            trail: {
+              shareSlug: row.share_slug,
+              title: row.title,
+              steps: parseCbTrailSteps(row.steps_json, 200),
               updatedAt: row.updated_at,
             },
           });
