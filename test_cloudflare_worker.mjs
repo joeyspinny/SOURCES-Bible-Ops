@@ -4360,12 +4360,18 @@ async function runTests() {
       );
       const dispatch = connCalls.find((c) => c.url.endsWith('/dispatches'));
       assert.equal(dispatch.body.event_type, 'feedback-no-brainer');
-      assert.equal(dispatch.body.client_payload.app, 'connections');
+      const payloadKeys = Object.keys(dispatch.body.client_payload);
+      assert.ok(
+        payloadKeys.length <= 10,
+        `GitHub repository_dispatch client_payload allows max 10 keys, got ${payloadKeys.length}: ${payloadKeys.join(', ')}`
+      );
       assert.equal(dispatch.body.client_payload.riskLevel, 'low');
       assert.ok(dispatch.body.client_payload.feedbackId);
       assert.ok(dispatch.body.client_payload.title);
       assert.ok('issueNumber' in dispatch.body.client_payload);
-      assert.ok('body' in dispatch.body.client_payload);
+      assert.ok('text' in dispatch.body.client_payload);
+      assert.ok('actionPlan' in dispatch.body.client_payload);
+      assert.ok('suggestedFiles' in dispatch.body.client_payload);
 
       // Other apps keep using the generic token.
       seenAuth.length = 0;

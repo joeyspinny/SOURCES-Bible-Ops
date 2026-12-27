@@ -338,23 +338,22 @@ export async function createGitHubIssue(repo, item, triage, labels) {
 }
 
 export async function dispatchFeedbackFix(repo, item, triage, issueNumber, issueUrl) {
+  // GitHub REST API enforces a strict maximum of 10 top-level properties in client_payload (HTTP 422 otherwise).
+  const fullText = [item.text || '', triage.transcript || item.transcript || '']
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 1500);
   return githubRequest(`/repos/${repo}/dispatches`, {
     event_type: 'feedback-no-brainer',
     client_payload: {
       feedbackId: item.id,
-      app: item.app,
-      category: item.category,
-      title: triage.title,
-      summary: triage.summary,
-      text: item.text || '',
-      body: item.text || triage.summary || '',
-      transcript: triage.transcript || item.transcript || '',
-      reasoning: triage.reasoning,
-      confidence: triage.confidence,
-      riskLevel: triage.riskLevel,
-      suggestedFiles: triage.suggestedFiles || [],
-      actionPlan: triage.actionPlan || '',
-      context: item.context || {},
+      title: String(triage.title || '').slice(0, 200),
+      summary: String(triage.summary || '').slice(0, 600),
+      text: fullText,
+      actionPlan: String(triage.actionPlan || '').slice(0, 1500),
+      suggestedFiles: (triage.suggestedFiles || []).slice(0, 8),
+      riskLevel: triage.riskLevel || 'low',
+      confidence: typeof triage.confidence === 'number' ? triage.confidence : null,
       issueNumber: issueNumber || null,
       issueUrl: issueUrl || null,
     },
