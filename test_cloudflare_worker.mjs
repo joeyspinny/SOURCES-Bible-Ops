@@ -252,6 +252,27 @@ async function runTests() {
           return new Response(
             JSON.stringify([
               {
+                number: 7,
+                title: 'feat: Connections Bible saved trails & shareable trail links (/api/cb/trails/*)',
+                body: 'Adds saved trails for connections-bible.pages.dev.',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Ops/pull/7',
+                merged_at: '2026-12-27T18:00:00Z',
+              },
+              {
+                number: 6,
+                title: 'feat: Connections Bible magic-link auth, profile sync & shareable lists (/api/cb/*)',
+                body: 'Connections Bible auth endpoints.',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Ops/pull/6',
+                merged_at: '2026-12-27T17:00:00Z',
+              },
+              {
+                number: 4,
+                title: 'feat: Connections Bible ops tab, token routing, triage map, dispatch payload & branded emails',
+                body: 'Adds Connections Bible routing.',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Ops/pull/4',
+                merged_at: '2026-12-26T22:00:00Z',
+              },
+              {
                 number: 3,
                 title: 'perf: eliminate remaining D1 scans in getHealthStats and getUsageTrends',
                 html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Ops/pull/3',
@@ -294,6 +315,29 @@ async function runTests() {
                 commit: {
                   message: 'perf: add client-side ops cache, request deduplication (#15)',
                   author: { date: '2026-12-19T01:43:42Z' },
+                },
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('SOURCES-Bible-Ops')) {
+          return new Response(
+            JSON.stringify([
+              {
+                sha: 'cb11111222233334444555566667777888899990',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Ops/commit/cb11111',
+                commit: {
+                  message: 'fix: trim trail slug edge case (#7)',
+                  author: { date: '2026-12-27T18:00:01Z' },
+                },
+              },
+              {
+                sha: 'cb22222333344445555666677778888999900001',
+                html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Ops/commit/cb22222',
+                commit: {
+                  message: 'feat: Connections Bible Halo Snippets sync in /api/cb/state',
+                  author: { date: '2026-12-27T18:05:00Z' },
                 },
               },
             ]),
@@ -3718,6 +3762,47 @@ async function runTests() {
       });
       assert.equal(resolveMiriamFb.status, 200);
 
+      // Submit & resolve Connections Bible feedback — must NOT leak into SOURCES Bible feed, counts, or notifications
+      const connFbWait = waitUntilPromises.length;
+      const connFbRes = await call8('/api/feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${googleToken}`,
+        },
+        body: {
+          app: 'connections',
+          anonUserId: 'anon_conn_user_1',
+          sessionId: 's_conn_1',
+          category: 'Bug',
+          text: 'Redesign Halo Snippets view into a scrollable list',
+          context: { stage: 'explore', origin: 'https://connections-bible.pages.dev' },
+        },
+      });
+      assert.equal(connFbRes.status, 201);
+      const connFbJson = await connFbRes.json();
+      await Promise.allSettled(waitUntilPromises.slice(connFbWait));
+
+      const resolveConnFb = await call8(`/api/feedback/${connFbJson.item.id}/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.ADMIN_SECRET}`,
+        },
+        body: { resolutionNote: 'Shipped Halo Snippets scrollable list in Connections Bible.' },
+      });
+      assert.equal(resolveConnFb.status, 200);
+
+      const connNotifRow = await db8
+        .prepare(`SELECT id FROM notifications WHERE related_id = ?`)
+        .bind(connFbJson.item.id)
+        .first();
+      assert.equal(
+        connNotifRow,
+        null,
+        'Resolving Connections Bible feedback must NOT emit a SOURCES Bible notification'
+      );
+
       // Verify GET /api/improvements/feed volume stats, items, filters, sorting, GitHub PR/commit merge, and STRICT attribution privacy
       const ghCallsBeforeFeed = githubCalls.filter(
         (c) => c.url.includes('/pulls') || c.url.includes('/commits')
@@ -3731,9 +3816,9 @@ async function runTests() {
       assert.equal(feedAll.highlightedItemId, null);
       assert.equal(feedAll.stats.mappingsVerified, 2, '1 validated word_validations + 1 distinct accepted bbox_fixes');
       assert.equal(feedAll.stats.mappingsProposed, 2, '2 proposed word_validations awaiting 2nd witness');
-      assert.equal(feedAll.stats.feedbackShipped, 6, '2 resolved feedback items + 4 curated app releases');
-      assert.equal(feedAll.stats.pullRequestsShipped, 6, '5 fallback merged PRs + live Ops PR #3');
-      assert.equal(feedAll.stats.totalAppChanges, 17, '6 feedback/releases + 11 merged GitHub PRs/commits');
+      assert.equal(feedAll.stats.feedbackShipped, 6, '2 SOURCES resolved feedback items + 4 curated app releases (Connections excluded)');
+      assert.equal(feedAll.stats.pullRequestsShipped, 6, '5 fallback merged PRs + live Ops PR #3 (Connections PRs #4/#6/#7 excluded)');
+      assert.equal(feedAll.stats.totalAppChanges, 17, '6 feedback/releases + 11 SOURCES GitHub PRs/commits');
       assert.equal(feedAll.stats.totalLikes, 0);
       assert.ok(
         feedAll.nextReviewDeepLink &&
@@ -3745,6 +3830,38 @@ async function runTests() {
           feedAll.nextReviewDeepLink.includes('review=1') &&
           !feedAll.nextReviewDeepLink.includes('campaign='),
         'nextReviewDeepLink should point directly to newest proposed verse+ms+wi without campaign='
+      );
+
+      // Verify Connections Bible feedback, PRs, and commits are completely excluded from SOURCES Bible feed
+      for (const excludedId of [
+        `fb:${connFbJson.item.id}`,
+        'pr:ops:7',
+        'pr:ops:6',
+        'pr:ops:4',
+        'commit:ops:cb11111',
+        'commit:ops:cb22222',
+      ]) {
+        assert.equal(
+          feedAll.items.some((it) => it.id === excludedId),
+          false,
+          `Connections Bible item ${excludedId} must NOT appear in SOURCES Bible feed`
+        );
+      }
+      assert.equal(
+        feedAll.items.some((it) =>
+          /connections[\s-]*bible|halo\s+snippets|\/api\/cb/i.test(`${it.title} ${it.summary} ${it.manuscriptName || ''}`)
+        ),
+        false,
+        'No Connections Bible text may leak into SOURCES Bible feed'
+      );
+      const excludedDeepLink = await (
+        await call8(`/api/improvements/feed?filter=all&item=fb:${encodeURIComponent(connFbJson.item.id)}`)
+      ).json();
+      assert.equal(excludedDeepLink.highlightedItemId, null);
+      assert.equal(
+        excludedDeepLink.items.some((it) => it.id === `fb:${connFbJson.item.id}`),
+        false,
+        'Connections Bible feedback must remain excluded even on direct ?item= lookup'
       );
 
       // Verify GitHub PR & Commit deduplication + live merge + structured fields

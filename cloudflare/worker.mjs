@@ -4805,7 +4805,11 @@ const ACTED_ON_FEEDBACK_STATUSES = new Set([
 ]);
 
 async function maybeNotifyFeedbackActedOn(db, feedbackItem, nextStatus, note = '') {
-  if (!feedbackItem || !ACTED_ON_FEEDBACK_STATUSES.has(String(nextStatus || '').toLowerCase())) {
+  if (
+    !feedbackItem ||
+    !isSourcesBibleApp(feedbackItem.app) ||
+    !ACTED_ON_FEEDBACK_STATUSES.has(String(nextStatus || '').toLowerCase())
+  ) {
     return null;
   }
   await ensureAuthEngagementTables(db);
@@ -5275,6 +5279,38 @@ function normalizeGithubFeedItem(raw) {
   };
 }
 
+const CONNECTIONS_BIBLE_CHANGE_RE =
+  /\bconnections[\s-]*bible\b|\/api\/cb(?:\/|\b)|\bcb_(?:users|magic_links|sessions|user_state|lists|trails)\b|connections-bible\.pages\.dev|\bGITHUB_REPO_CONNECTIONS\b|\bhalo\s+snippets\b|(?:^|[\s/(\[])cb[-_/]?(?:auth|trails?|lists?|state|ops|tab)\b/i;
+
+function isSourcesBibleApp(rawApp) {
+  if (typeof rawApp !== 'string') return false;
+  const v = rawApp.trim().toLowerCase();
+  return v === 'mobile' || v === 'web';
+}
+
+function isConnectionsBibleChangeText(...parts) {
+  const combined = parts.filter(Boolean).map(String).join(' ');
+  if (!combined) return false;
+  return CONNECTIONS_BIBLE_CHANGE_RE.test(combined);
+}
+
+function isSourcesBibleFeedbackRow(row) {
+  if (!row) return false;
+  if (!isSourcesBibleApp(row.app)) return false;
+  if (String(row.github_repo || '').toLowerCase().includes('connection')) return false;
+  const ctx =
+    typeof row.context_json === 'string'
+      ? safeJsonParse(row.context_json, {})
+      : row.context || {};
+  const ctxStrings = [ctx?.app, ctx?.origin, ctx?.url, ctx?.href, ctx?.host]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  if (ctxStrings.includes('connection')) return false;
+  if (isConnectionsBibleChangeText(row.title, row.summary, row.text, row.transcript)) return false;
+  return true;
+}
+
 function mergeGithubChangesWithFallback(liveItems) {
   const byId = new Map();
   for (const item of STATIC_GITHUB_APP_CHANGES) {
@@ -5282,6 +5318,7 @@ function mergeGithubChangesWithFallback(liveItems) {
   }
   for (const live of liveItems || []) {
     if (!live || !live.id) continue;
+    if (isConnectionsBibleChangeText(live.title, live.summary)) continue;
     const norm = normalizeGithubFeedItem(live);
     const existing = byId.get(norm.id);
     if (existing) {
@@ -5329,7 +5366,7 @@ async function fetchGithubAppChanges(env) {
     return memHit.items;
   }
 
-  const edgeCachePath = `/github-app-changes?base=${encodeURIComponent(apiBase)}`;
+  const edgeCachePath = `/github-app-changes-v2?scope=sources&base=${encodeURIComponent(apiBase)}`;
   const edgeHitRaw = await matchEdgeCache('https://ops-cache.internal', edgeCachePath);
   if (edgeHitRaw) {
     try {
@@ -5377,7 +5414,17 @@ async function fetchGithubAppChanges(env) {
           for (const pr of pullsData) {
             if (!pr || !pr.merged_at || !Number.isInteger(Number(pr.number))) continue;
             const prNumber = Number(pr.number);
+            // Record every merged PR number (including filtered Connections Bible PRs) so its squash/merge commit is also skipped
             mergedPrNumbers.add(prNumber);
+            const prLabelText = Array.isArray(pr.labels)
+              ? pr.labels.map((l) => (typeof l === 'string' ? l : l?.name || '')).join(' ')
+              : '';
+            if (
+              isConnectionsBibleChangeText(pr.title, pr.body, pr.head?.ref, prLabelText) ||
+              /\bconnections\b/i.test(prLabelText)
+            ) {
+              continue;
+            }
             const rawTitle = String(pr.title || '').trim();
             const title = /^PR\s*#\d+/i.test(rawTitle)
               ? rawTitle
@@ -5414,7 +5461,7 @@ async function fetchGithubAppChanges(env) {
             const firstLine = lines[0] || '';
             if (!firstLine) continue;
 
-            // Skip raw merge commits or squash-merge commits whose PR #N is already represented
+            // Skip raw merge commits or squash-merge commits whose PR #N is already represented (or filtered)
             const mergePrMatch = firstLine.match(/^Merge pull request #(\d+)\b/i);
             if (mergePrMatch && mergedPrNumbers.has(Number(mergePrMatch[1]))) continue;
             const squashPrMatch = firstLine.match(/\(#(\d+)\)\s*$/);
@@ -5424,6 +5471,9 @@ async function fetchGithubAppChanges(env) {
               c.parents.length > 1 &&
               /^Merge\s+(?:branch|pull request)\b/i.test(firstLine)
             ) {
+              continue;
+            }
+            if (isConnectionsBibleChangeText(rawMsg)) {
               continue;
             }
 
@@ -5638,7 +5688,10 @@ async function getImprovementsFeed(
       ),
     db
       .prepare(
-        `SELECT COUNT(*) AS c FROM feedback WHERE status IN ('resolved', 'fixed', 'shipped', 'approved', 'acted_on')`
+        `SELECT COUNT(*) AS c FROM feedback
+         WHERE status IN ('resolved', 'fixed', 'shipped', 'approved', 'acted_on')
+           AND LOWER(COALESCE(app, '')) IN ('mobile', 'web')
+           AND LOWER(COALESCE(github_repo, '')) NOT LIKE '%connection%'`
       )
       .first()
       .catch(() => null),
@@ -5674,6 +5727,8 @@ async function getImprovementsFeed(
       .prepare(
         `SELECT * FROM feedback
          WHERE status IN ('resolved', 'fixed', 'shipped', 'approved', 'acted_on')
+           AND LOWER(COALESCE(app, '')) IN ('mobile', 'web')
+           AND LOWER(COALESCE(github_repo, '')) NOT LIKE '%connection%'
          ORDER BY COALESCE(decided_at, updated_at, created_at) DESC
          LIMIT 20`
       )
@@ -5685,7 +5740,7 @@ async function getImprovementsFeed(
   const proposedRows = proposedRes?.results || [];
   const shippedValRows = shippedValRes?.results || [];
   const shippedBboxRows = shippedBboxRes?.results || [];
-  const shippedFbRows = shippedFbRes?.results || [];
+  const shippedFbRows = (shippedFbRes?.results || []).filter(isSourcesBibleFeedbackRow);
 
   // Fallback voter lookup for shipped word_validations rows without latest_proposal_by_uid
   const voteUidByWordKey = new Map();
@@ -5985,7 +6040,7 @@ async function getImprovementsFeed(
       contribsByUid
     );
     const id = `fb:${r.id}`;
-    const repoName = r.app === 'mobile' ? 'Mobile' : r.app === 'web' ? 'Web' : null;
+    const repoName = String(r.app || '').trim().toLowerCase() === 'mobile' ? 'Mobile' : 'Web';
 
     rawItems.push({
       id,
@@ -5999,7 +6054,7 @@ async function getImprovementsFeed(
       verse,
       verseRef: bookMeta && chapter ? `${bookMeta.name} ${chapter}${verse ? `:${verse}` : ''}` : null,
       manuscriptId: codexId ? String(codexId) : null,
-      manuscriptName: r.category ? `${r.category} · ${r.app === 'mobile' ? 'Mobile' : r.app === 'connections' ? 'Connections' : 'Web'}` : null,
+      manuscriptName: r.category ? `${r.category} · ${repoName}` : null,
       wordText: null,
       campaignSlug: null,
       needsSecondWitness: false,
