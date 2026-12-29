@@ -113,7 +113,12 @@ In **BOTH** GitHub repos (`joeyspinny/SOURCES-Bible-Mobile` and `joeyspinny/SOUR
 
 ## Optional OAuth (Google + GitHub), Magic-Link Sign-In & 5-Tier Engagement Ladder
 
-Signing in is **100% optional** for readers and contributors. Even without OAuth keys, **1-click Email Magic-Link Sign-In** works automatically whenever `RESEND_API_KEY` is configured.
+Signing in is **100% optional** for readers and contributors.
+
+- **Google OAuth ("Continue with Google")** works at **\$0 forever** with no custom domain required.
+- **1-Click Email Magic-Link Sign-In** is automatically shown whenever either:
+  1. A **\$0 Google Apps Script Mail Relay** (`MAIL_WEBHOOK_URL` + `MAIL_WEBHOOK_SECRET`, 100 emails/day via Gmail — see `cloudflare/apps_script_mail_relay.gs`) is configured, **or**
+  2. `RESEND_API_KEY` is configured with a verified custom domain in `EMAIL_FROM` (not `onboarding@resend.dev`).
 
 ### 1. Apply the Zero-Downtime D1 Migration (Existing Databases)
 If you already created `sources-bible-ops-db` earlier, run:
@@ -122,7 +127,7 @@ node scripts/migrate_d1_auth_engagement.mjs --remote
 ```
 *(The Worker also runs a lazy `ensureAuthEngagementTables()` check on first auth/engagement/notification request so zero-downtime deploys never fail.)*
 
-### 2. Set OAuth & Session Secrets (Optional)
+### 2. Set OAuth, Session & Mail-Relay Secrets (Optional)
 ```bash
 # Strong random secret for HMAC-signing OAuth state payloads (recommended)
 npx wrangler secret put AUTH_SESSION_SECRET --config cloudflare/wrangler.toml
@@ -134,6 +139,11 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET --config cloudflare/wrangler.toml
 # Optional: GitHub OAuth App (https://github.com/settings/developers)
 npx wrangler secret put GITHUB_OAUTH_CLIENT_ID --config cloudflare/wrangler.toml
 npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET --config cloudflare/wrangler.toml
+
+# Optional: $0 Google Apps Script Mail Relay for 1-click email magic links
+# (paste cloudflare/apps_script_mail_relay.gs into https://script.new and deploy as Web App)
+npx wrangler secret put MAIL_WEBHOOK_URL --config cloudflare/wrangler.toml
+npx wrangler secret put MAIL_WEBHOOK_SECRET --config cloudflare/wrangler.toml
 ```
 
 ### 3. Register OAuth Callback URLs
@@ -150,10 +160,12 @@ For open-redirect protection, `/api/auth/start/:provider` and `/api/auth/magic-l
 - `https://sources-bible.pages.dev` (and `*.sources-bible.pages.dev`)
 - `https://sources-bible-mobile.pages.dev` (and `*.sources-bible-mobile.pages.dev`)
 - `https://sources-bible-mobile-preview.pages.dev` (and `*.sources-bible-mobile-preview.pages.dev`)
+- `https://joeyspinny.github.io/SOURCES-Bible-Web/*` and `https://joeyspinny.github.io/SOURCES-Bible-Mobile/*`
 - `http://localhost` / `http://127.0.0.1` (local dev)
 - `sourcesbible://auth/callback` (Capacitor iOS/Android app)
 
 ### 5. Automated CI Deployment
-Pushing changes under `cloudflare/**` to `main` automatically runs `.github/workflows/deploy-worker.yml`, which executes the full Worker test suite and deploys `sources-bible-ops` via `cloudflare/wrangler-action@v3` when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are configured in repository Actions secrets.
+Pushing changes under `cloudflare/**` to `main` automatically runs `.github/workflows/deploy-worker.yml`, which executes the full Worker test suite and deploys `sources-bible-ops` via `cloudflare/wrangler-action@v3` (with `--keep-vars`) when `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are configured in repository Actions secrets.
+
 
 

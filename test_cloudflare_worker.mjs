@@ -87,6 +87,7 @@ async function runTests() {
   };
 
   const sentEmails = [];
+  const sentWebhookEmails = [];
   const githubCalls = [];
   const geminiCalls = [];
   let nextGeminiDecision = 'NEEDS_OWNER_DECISION';
@@ -102,6 +103,20 @@ async function runTests() {
       } catch {
         parsedBody = null;
       }
+    }
+
+    if (url.includes('script.google.com/macros/')) {
+      if (parsedBody?.secret !== 'test-mail-webhook-secret') {
+        return new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      sentWebhookEmails.push({ url, body: parsedBody });
+      return new Response(JSON.stringify({ ok: true, sent: true, remainingQuota: 99 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
 
     if (url.includes('oauth2.googleapis.com/token')) {
@@ -2933,6 +2948,16 @@ async function runTests() {
       GITHUB_OAUTH_CLIENT_ID: 'gh-client-id',
       GITHUB_OAUTH_CLIENT_SECRET: 'gh-client-secret',
       AUTH_SESSION_SECRET: 'test-auth-hmac-secret',
+      EMAIL_FROM: 'SOURCES Bible <noreply@sourcesbible.org>',
+    };
+    const envOAuthWebhook = {
+      ...env,
+      DB: db8,
+      GOOGLE_CLIENT_ID: 'g-client-id',
+      GOOGLE_CLIENT_SECRET: 'g-client-secret',
+      AUTH_SESSION_SECRET: 'test-auth-hmac-secret',
+      MAIL_WEBHOOK_URL: 'https://script.google.com/macros/s/test-relay/exec',
+      MAIL_WEBHOOK_SECRET: 'test-mail-webhook-secret',
     };
     const call8 = (pathname, opts = {}, customEnv = envOAuth) =>
       worker.fetch(
@@ -2963,12 +2988,29 @@ async function runTests() {
         'CORS must allow Authorization header'
       );
 
-      // 15b. /api/auth/providers & 503 when unconfigured
+      // 15b. /api/auth/providers & 503 when unconfigured (Resend sandbox onboarding@resend.dev must NOT advertise public magicLink)
       const provUnconf = await (await call8('/api/auth/providers', {}, envNoOAuth)).json();
       assert.equal(provUnconf.ok, true);
-      assert.deepEqual(provUnconf.providers, { google: false, github: false, magicLink: true });
+      assert.deepEqual(provUnconf.providers, { google: false, github: false, magicLink: false });
       assert.equal(provUnconf.nativeCallbackScheme, 'sourcesbible://auth/callback');
       assert.equal(provUnconf.authOptional, true);
+
+      // Magic link POST must cleanly return 503 when only Resend sandbox sender is configured
+      const sandboxMlRes = await call8(
+        '/api/auth/magic-link',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { email: 'reader@example.com' },
+        },
+        envNoOAuth
+      );
+      assert.equal(sandboxMlRes.status, 503);
+      assert.equal((await sandboxMlRes.json()).error, 'magic_link_not_configured');
+
+      // Apps Script MAIL_WEBHOOK_URL turns magicLink back ON even when EMAIL_FROM is still onboarding@resend.dev
+      const provWebhook = await (await call8('/api/auth/providers', {}, envOAuthWebhook)).json();
+      assert.deepEqual(provWebhook.providers, { google: true, github: false, magicLink: true });
 
       const startUnconfRes = await call8(
         '/api/auth/start/google?redirect=https://sources-bible.pages.dev/',
@@ -2982,12 +3024,27 @@ async function runTests() {
       const provConf = await (await call8('/api/auth/providers')).json();
       assert.deepEqual(provConf.providers, { google: true, github: true, magicLink: true });
 
-      // Open redirect rejection
+      // Open redirect rejection & GitHub Pages allowlist
       const evilRedirectRes = await call8(
         '/api/auth/start/google?redirect=https://evil.example.com/steal'
       );
       assert.equal(evilRedirectRes.status, 400);
       assert.equal((await evilRedirectRes.json()).error, 'invalid_redirect');
+
+      const evilGhPagesRes = await call8(
+        '/api/auth/start/google?redirect=https://joeyspinny.github.io/other-repo/'
+      );
+      assert.equal(evilGhPagesRes.status, 400);
+      assert.equal((await evilGhPagesRes.json()).error, 'invalid_redirect');
+
+      const ghPagesWebStart = await call8(
+        '/api/auth/start/google?redirect=https://joeyspinny.github.io/SOURCES-Bible-Web/'
+      );
+      assert.equal(ghPagesWebStart.status, 302);
+      const ghPagesMobileStart = await call8(
+        '/api/auth/start/google?redirect=https://joeyspinny.github.io/SOURCES-Bible-Mobile/'
+      );
+      assert.equal(ghPagesMobileStart.status, 302);
 
       // 15c. Guest engagement milestones & 1-time deduplication before login (anon_guest_merge)
       const gEv1 = await (
@@ -3078,7 +3135,8 @@ async function runTests() {
       assert.equal(ghMe.user.email, 'david@example.com', 'Should resolve primary verified email from /user/emails');
       assert.equal(ghMe.user.displayName, 'David Scribe');
 
-      // 15f. Magic-Link creation, one-time verification, replay rejection & logout
+      // 15f. Magic-Link creation via verified Resend domain & via Apps Script MAIL_WEBHOOK_URL,
+      //      one-time verification, replay rejection & logout
       const badMlRes = await call8('/api/auth/magic-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3086,6 +3144,37 @@ async function runTests() {
       });
       assert.equal(badMlRes.status, 400);
 
+      // Verify Apps Script webhook delivery path
+      const webhookBefore = sentWebhookEmails.length;
+      const whMlRes = await call8(
+        '/api/auth/magic-link',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            email: 'ruth@example.com',
+            displayName: 'Ruth <Scribe>',
+            redirectUrl: 'https://sources-bible.pages.dev/',
+          },
+        },
+        envOAuthWebhook
+      );
+      assert.equal(whMlRes.status, 200);
+      assert.equal(sentWebhookEmails.length, webhookBefore + 1);
+      const whMail = sentWebhookEmails[sentWebhookEmails.length - 1];
+      assert.equal(whMail.body.to, 'ruth@example.com');
+      assert.equal(whMail.body.secret, 'test-mail-webhook-secret');
+      assert.equal(whMail.body.fromName, 'SOURCES Bible');
+      assert.ok(
+        whMail.body.html.includes('Hello Ruth') && !whMail.body.html.includes('<Scribe>'),
+        'Display name must be sanitized/HTML-escaped'
+      );
+      assert.ok(
+        /https:\/\/\S+\/api\/auth\/magic-verify\?token=\S+/.test(whMail.body.text),
+        'Webhook magic-link email should contain verify URL'
+      );
+
+      // Verify Resend custom-domain delivery path + one-time verification + replay rejection
       const emailsBeforeMl = sentEmails.length;
       const mlReqRes = await call8('/api/auth/magic-link', {
         method: 'POST',
