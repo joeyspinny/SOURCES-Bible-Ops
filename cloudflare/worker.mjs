@@ -3820,7 +3820,19 @@ function isAllowedRedirectUrl(rawUrl) {
     'sources-bible-mobile.pages.dev',
     'sources-bible-mobile-preview.pages.dev',
   ];
-  return allowedDomains.some((d) => host === d || host.endsWith(`.${d}`));
+  if (allowedDomains.some((d) => host === d || host.endsWith(`.${d}`))) {
+    return true;
+  }
+  if (host === 'joeyspinny.github.io') {
+    const p = parsed.pathname || '/';
+    return (
+      p === '/SOURCES-Bible-Web' ||
+      p.startsWith('/SOURCES-Bible-Web/') ||
+      p === '/SOURCES-Bible-Mobile' ||
+      p.startsWith('/SOURCES-Bible-Mobile/')
+    );
+  }
+  return false;
 }
 
 function appendAuthTokenToRedirect(redirectUrl, rawToken) {
@@ -4931,28 +4943,133 @@ async function getUnifiedEngagementLeaderboard(db, { authUser = null, anonUid = 
   };
 }
 
-async function sendMagicLinkEmail(env, { email, verifyUrl, displayName = null }) {
-  const apiKey = env.RESEND_API_KEY;
-  if (!apiKey) {
-    return { ok: false, skipped: true, reason: 'RESEND_API_KEY not configured' };
+function isResendSandboxSender(env) {
+  const from = String(env?.EMAIL_FROM || 'onboarding@resend.dev').trim().toLowerCase();
+  return /(?:^|<|\s)[^@\s<>]+@resend\.dev(?:>|\s|$)/i.test(from);
+}
+
+function isPublicMagicLinkEmailConfigured(env) {
+  const webhookUrl = String(env?.MAIL_WEBHOOK_URL || '').trim();
+  if (webhookUrl && /^https?:\/\//i.test(webhookUrl)) return true;
+  if (env?.RESEND_API_KEY && !isResendSandboxSender(env)) return true;
+  return false;
+}
+
+function escapeMagicEmailHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function sendEmailViaMailWebhook(
+  env,
+  { to, subject, html, text, fromName = 'SOURCES Bible' }
+) {
+  const webhookUrl = String(env?.MAIL_WEBHOOK_URL || '').trim();
+  if (!webhookUrl) {
+    return { ok: false, skipped: true, reason: 'MAIL_WEBHOOK_URL not configured' };
   }
-  const from = String(env.EMAIL_FROM || 'SOURCES Bible <onboarding@resend.dev>').trim();
-  const greeting = displayName ? `Hello ${displayName},` : 'Hello,';
+  const secret = String(env?.MAIL_WEBHOOK_SECRET || '').trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    // Google Apps Script Web Apps do not expose custom HTTP headers in doPost(e),
+    // so the shared secret is sent inside the HTTPS JSON payload.
+    const payload = {
+      to,
+      subject,
+      html,
+      text,
+      fromName,
+    };
+    if (secret) {
+      payload.secret = secret;
+    }
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const rawText = await res.text().catch(() => '');
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+    if (!res.ok || (data && data.ok === false)) {
+      const reason =
+        (data && (data.error || data.message)) ||
+        rawText.slice(0, 250) ||
+        `Mail webhook HTTP ${res.status}`;
+      return { ok: false, status: res.status, reason: String(reason).slice(0, 250) };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      provider: 'mail_webhook',
+      id: data?.id || null,
+      remainingQuota: typeof data?.remainingQuota === 'number' ? data.remainingQuota : null,
+    };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err).slice(0, 250) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendMagicLinkEmail(env, { email, verifyUrl, displayName = null }) {
+  const safeGreeting = displayName
+    ? `Hello ${escapeMagicEmailHtml(displayName)},`
+    : 'Hello,';
+  const safeVerifyUrl = escapeMagicEmailHtml(verifyUrl);
+  const plainGreeting = displayName ? `Hello ${displayName},` : 'Hello,';
+  const subject = 'Sign in to SOURCES Bible';
   const html = `<!doctype html>
 <html>
 <body style="margin:0;padding:24px 12px;background:#0d111a;color:#f4efe4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <div style="max-width:520px;margin:0 auto;background:#141a27;border:1px solid #2b3347;border-radius:14px;padding:28px;">
     <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:#e5b95c;font-weight:700;">SOURCES BIBLE · SIGN-IN LINK</div>
     <h1 style="margin:10px 0 12px;font-size:21px;color:#ffffff;">Sign in to SOURCES Bible</h1>
-    <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#d6d3cb;">${greeting} Click the button below to save your progress, unlock notifications when your mapping fixes or feedback are acted on, and sync your 5-tier scholar journey.</p>
+    <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#d6d3cb;">${safeGreeting} Click the button below to save your progress, unlock notifications when your mapping fixes or feedback are acted on, and sync your 5-tier scholar journey.</p>
     <p style="margin:22px 0;">
-      <a href="${verifyUrl}" style="display:inline-block;padding:12px 22px;background:#e5b95c;color:#0d111a;font-weight:700;font-size:14px;text-decoration:none;border-radius:9px;">Sign In to SOURCES Bible &rarr;</a>
+      <a href="${safeVerifyUrl}" style="display:inline-block;padding:12px 22px;background:#e5b95c;color:#0d111a;font-weight:700;font-size:14px;text-decoration:none;border-radius:9px;">Sign In to SOURCES Bible &rarr;</a>
     </p>
     <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;">This link expires in 20 minutes and can only be used once. Putting your name on the public leaderboard is always optional.</p>
   </div>
 </body>
 </html>`;
-  const text = `${greeting}\n\nSign in to SOURCES Bible with this 1-time link (expires in 20 minutes):\n${verifyUrl}\n\nPutting your name on the public leaderboard is always optional.`;
+  const text = `${plainGreeting}\n\nSign in to SOURCES Bible with this 1-time link (expires in 20 minutes):\n${verifyUrl}\n\nPutting your name on the public leaderboard is always optional.`;
+
+  if (String(env?.MAIL_WEBHOOK_URL || '').trim()) {
+    return sendEmailViaMailWebhook(env, {
+      to: email,
+      subject,
+      html,
+      text,
+      fromName: 'SOURCES Bible',
+    });
+  }
+
+  const apiKey = env?.RESEND_API_KEY;
+  if (!apiKey) {
+    return { ok: false, skipped: true, reason: 'RESEND_API_KEY not configured' };
+  }
+  const ownerEmail = String(env?.OWNER_EMAIL || '').trim().toLowerCase();
+  if (isResendSandboxSender(env) && (!ownerEmail || ownerEmail !== String(email || '').trim().toLowerCase())) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'Email magic links require MAIL_WEBHOOK_URL or a verified custom sending domain',
+    };
+  }
+  const from = String(env.EMAIL_FROM || 'SOURCES Bible <onboarding@resend.dev>').trim();
 
   const endpoint = String(env.RESEND_API_BASE || 'https://api.resend.com').replace(/\/$/, '') + '/emails';
   const res = await fetch(endpoint, {
@@ -4964,7 +5081,7 @@ async function sendMagicLinkEmail(env, { email, verifyUrl, displayName = null })
     body: JSON.stringify({
       from,
       to: [email],
-      subject: 'Sign in to SOURCES Bible',
+      subject,
       html,
       text,
     }),
@@ -6647,16 +6764,12 @@ async function loadCbUserProfile(db, userId, fallbackIso = new Date().toISOStrin
 }
 
 async function sendCbMagicLinkEmail(env, toEmail, magicUrl) {
-  const apiKey = env?.RESEND_API_KEY;
-  if (!apiKey) {
-    return { ok: false, skipped: true, reason: 'RESEND_API_KEY not configured' };
-  }
-  const from = String(env.EMAIL_FROM || 'SOURCES Bible Ops <onboarding@resend.dev>').trim();
   const safeUrl = String(magicUrl)
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+  const subject = 'Sign in to Connections Bible';
   const html = `<!doctype html>
 <html>
 <body style="margin:0;padding:32px 16px;background:#f7f6f2;color:#0a0a0a;font-family:Georgia,'Iowan Old Style',Palatino,serif;">
@@ -6671,6 +6784,22 @@ async function sendCbMagicLinkEmail(env, toEmail, magicUrl) {
 </html>`;
   const text = `Sign in to Connections Bible\n\nOpen this link to sync your reading progress, favorites, and lists (expires in 15 minutes):\n${magicUrl}\n\nIf you didn't request this email, you can ignore it.`;
 
+  if (String(env?.MAIL_WEBHOOK_URL || '').trim()) {
+    return sendEmailViaMailWebhook(env, {
+      to: toEmail,
+      subject,
+      html,
+      text,
+      fromName: 'Connections Bible',
+    });
+  }
+
+  const apiKey = env?.RESEND_API_KEY;
+  if (!apiKey) {
+    return { ok: false, skipped: true, reason: 'RESEND_API_KEY not configured' };
+  }
+  const from = String(env.EMAIL_FROM || 'SOURCES Bible Ops <onboarding@resend.dev>').trim();
+
   const endpoint = String(env.RESEND_API_BASE || 'https://api.resend.com').replace(/\/$/, '') + '/emails';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12_000);
@@ -6684,7 +6813,7 @@ async function sendCbMagicLinkEmail(env, toEmail, magicUrl) {
       body: JSON.stringify({
         from,
         to: [toEmail],
-        subject: 'Sign in to Connections Bible',
+        subject,
         html,
         text,
       }),
@@ -6810,7 +6939,7 @@ export default {
           providers: {
             google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
             github: Boolean(env.GITHUB_OAUTH_CLIENT_ID && env.GITHUB_OAUTH_CLIENT_SECRET),
-            magicLink: Boolean(env.RESEND_API_KEY),
+            magicLink: isPublicMagicLinkEmailConfigured(env),
           },
           nativeCallbackScheme: 'sourcesbible://auth/callback',
           authOptional: true,
@@ -7111,11 +7240,11 @@ export default {
             message: 'Redirect URL is not in the allowlist',
           });
         }
-        if (!env.RESEND_API_KEY) {
+        if (!isPublicMagicLinkEmailConfigured(env)) {
           return jsonResponse(request, env, 503, {
             ok: false,
             error: 'magic_link_not_configured',
-            message: 'Email sign-in is not configured on this server',
+            message: 'Email sign-in is not currently enabled on this server. Please sign in with Google.',
           });
         }
 
