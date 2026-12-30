@@ -41,15 +41,122 @@ const MEDIA_B64_CHUNK_CHARS = 560_000;
 const MAX_TELEMETRY_BYTES = 2 * 1024 * 1024;
 const MAX_FEEDBACK_BYTES = 15 * 1024 * 1024;
 
+const WEB_REPO_FILES = [
+  'src/App.tsx',
+  'src/components/EngagementProfileDrawer.tsx',
+  'src/components/VerseScrollFlowInspector.tsx',
+  'src/components/CampaignHub.tsx',
+  'src/components/CodexReaderView.tsx',
+  'src/components/FeedbackComposer.tsx',
+  'src/components/ImprovementsFeedPanel.tsx',
+  'src/utils/authEngagementApi.ts',
+  'src/components/ContinuousBibleStage.tsx',
+  'src/components/CanonZoomExplorer.tsx',
+  'src/components/VerseProvenanceView.tsx',
+  'src/components/VerseTranslationFlowPipeline.tsx',
+  'src/components/UnifiedSearchBox.tsx',
+  'src/components/ConcordanceDrawer.tsx',
+  'src/components/GuidedTour.tsx',
+  'src/components/WebOrientationOverlay.tsx',
+  'src/components/ManuscriptModal.tsx',
+  'src/components/NotificationsDrawer.tsx',
+  'src/components/OptionalLoginPrompt.tsx',
+  'src/components/ScripturePixelsWorkbench.tsx',
+  'src/data/bibleDataset.json',
+  'src/data/intermediarySources.ts',
+  'src/data/textualCriticismInsights.ts',
+  'src/utils/wordValidationApi.ts',
+  'src/utils/campaignApi.ts',
+  'src/utils/bboxFixClient.ts',
+  'src/styles/index.css',
+  'src/styles/engagementHub.css',
+  'src/styles/campaignHub.css',
+  'src/styles/verseScrollFlow.css',
+  'src/styles/codexReader.css',
+  'src/styles/feedback.css',
+];
+
+const MOBILE_REPO_FILES = [
+  'src/App.tsx',
+  'src/components/FloatingScrollReader.tsx',
+  'src/components/ReverseProvenanceSheet.tsx',
+  'src/components/FeedbackComposer.tsx',
+  'src/components/CampaignHub.tsx',
+  'src/components/CodexReaderView.tsx',
+  'src/utils/authEngagementApi.ts',
+  'src/components/CosmicBibleScene.tsx',
+  'src/components/EngagementProfileDrawer.tsx',
+  'src/components/ImprovementsFeedPanel.tsx',
+  'src/components/IntermediarySourceView.tsx',
+  'src/components/IntermediarySourcesSheet.tsx',
+  'src/components/IntroJourneyOverlay.tsx',
+  'src/components/GuidedTour.tsx',
+  'src/components/WordSearchSheet.tsx',
+  'src/components/TopNavBar.tsx',
+  'src/utils/campaignApi.ts',
+  'src/data/bibleDataset.json',
+  'src/data/intermediarySources.ts',
+  'src/data/textualCriticismInsights.ts',
+  'src/styles/scrollReader.css',
+  'src/styles/mobile.css',
+  'src/styles/reverseProvenance.css',
+  'src/styles/codexReader.css',
+  'src/styles/campaignHub.css',
+  'src/styles/engagementHub.css',
+  'src/styles/feedback.css',
+];
+
+const CONNECTIONS_REPO_FILES = [
+  'index.html',
+  'src/main.ts',
+  'src/styles.css',
+  'src/lib/bibleEngine.ts',
+  'src/lib/onboarding.ts',
+  'src/lib/versePicker.ts',
+  'src/lib/dailyState.ts',
+  'src/lib/feedbackStudio.ts',
+  'public/canon-tap/index.html',
+  'public/journey-3d/index.html',
+];
+
+const WEB_REPO_FILE_SET = new Set(WEB_REPO_FILES);
+const MOBILE_REPO_FILE_SET = new Set(MOBILE_REPO_FILES);
+const CONNECTIONS_REPO_FILE_SET = new Set(CONNECTIONS_REPO_FILES);
+
 const STAGE_FILE_MAP = {
-  landing: ['src/components/CosmicBibleScene.tsx', 'src/App.tsx'],
-  exploded: ['src/components/CosmicBibleScene.tsx', 'src/App.tsx'],
-  scroll: ['src/components/FloatingScrollReader.tsx', 'src/styles/scrollReader.css'],
-  provenance: ['src/components/ReverseProvenanceSheet.tsx', 'src/data/textualCriticismInsights.ts'],
-  codex: ['src/components/IntermediarySourceView.tsx', 'src/data/intermediarySources.ts'],
-  codices_list: ['src/components/IntermediarySourcesSheet.tsx', 'src/data/intermediarySources.ts'],
-  journey: ['src/components/IntroJourneyOverlay.tsx', 'src/components/HowToUseOverlay.tsx'],
-  search: ['src/components/SearchOverlay.tsx', 'src/App.tsx'],
+  web: {
+    landing: ['src/components/ContinuousBibleStage.tsx', 'src/App.tsx'],
+    exploded: ['src/components/CanonZoomExplorer.tsx', 'src/App.tsx'],
+    'library:books': ['src/components/ContinuousBibleStage.tsx', 'src/App.tsx'],
+    'library:canon': ['src/components/CanonZoomExplorer.tsx', 'src/App.tsx'],
+    book_read: ['src/components/VerseScrollFlowInspector.tsx', 'src/styles/verseScrollFlow.css'],
+    scroll: ['src/components/VerseScrollFlowInspector.tsx', 'src/styles/verseScrollFlow.css'],
+    provenance: ['src/components/VerseProvenanceView.tsx', 'src/components/VerseTranslationFlowPipeline.tsx'],
+    codex: ['src/components/CodexReaderView.tsx', 'src/data/intermediarySources.ts'],
+    codex_reader: ['src/components/CodexReaderView.tsx', 'src/styles/codexReader.css'],
+    codices_list: ['src/components/ManuscriptModal.tsx', 'src/data/intermediarySources.ts'],
+    campaign_hub: ['src/components/CampaignHub.tsx', 'src/utils/wordValidationApi.ts'],
+    profile: ['src/components/EngagementProfileDrawer.tsx', 'src/utils/authEngagementApi.ts'],
+    improvements: ['src/components/ImprovementsFeedPanel.tsx', 'src/utils/authEngagementApi.ts'],
+    feedback: ['src/components/FeedbackComposer.tsx', 'src/styles/feedback.css'],
+    journey: ['src/components/GuidedTour.tsx', 'src/components/WebOrientationOverlay.tsx'],
+    search: ['src/components/UnifiedSearchBox.tsx', 'src/components/ConcordanceDrawer.tsx'],
+  },
+  mobile: {
+    landing: ['src/components/CosmicBibleScene.tsx', 'src/App.tsx'],
+    exploded: ['src/components/CosmicBibleScene.tsx', 'src/App.tsx'],
+    scroll: ['src/components/FloatingScrollReader.tsx', 'src/styles/scrollReader.css'],
+    provenance: ['src/components/ReverseProvenanceSheet.tsx', 'src/data/textualCriticismInsights.ts'],
+    codex: ['src/components/CodexReaderView.tsx', 'src/components/IntermediarySourceView.tsx', 'src/data/intermediarySources.ts'],
+    codex_reader: ['src/components/CodexReaderView.tsx', 'src/styles/codexReader.css'],
+    codices_list: ['src/components/IntermediarySourcesSheet.tsx', 'src/data/intermediarySources.ts'],
+    campaign_hub: ['src/components/CampaignHub.tsx', 'src/utils/campaignApi.ts'],
+    profile: ['src/components/EngagementProfileDrawer.tsx', 'src/utils/authEngagementApi.ts'],
+    improvements: ['src/components/ImprovementsFeedPanel.tsx', 'src/utils/authEngagementApi.ts'],
+    feedback: ['src/components/FeedbackComposer.tsx', 'src/styles/feedback.css'],
+    journey: ['src/components/IntroJourneyOverlay.tsx', 'src/components/GuidedTour.tsx'],
+    search: ['src/components/WordSearchSheet.tsx', 'src/App.tsx'],
+  },
 };
 
 const NO_BRAINER_REGEX =
@@ -1427,8 +1534,16 @@ function githubTokenForRepo(repo, env = {}) {
   return String(env.GITHUB_TOKEN || '').trim();
 }
 
+function allowedRepoFilesForApp(app = 'mobile') {
+  const norm = normalizeApp(app);
+  if (norm === 'connections') return CONNECTIONS_REPO_FILE_SET;
+  if (norm === 'web') return WEB_REPO_FILE_SET;
+  return MOBILE_REPO_FILE_SET;
+}
+
 function guessSuggestedFiles(context = {}, app = 'mobile', combinedText = '') {
-  if (app === 'connections') {
+  const normApp = normalizeApp(app);
+  if (normApp === 'connections') {
     const stage = String(context.stage || context.screen || '').toLowerCase();
     const q = `${stage} ${String(combinedText || '')}`.toLowerCase();
     if (stage.includes('canon') || q.includes('canon tap') || q.includes('timeline')) {
@@ -1454,8 +1569,34 @@ function guessSuggestedFiles(context = {}, app = 'mobile', combinedText = '') {
     }
     return ['src/main.ts', 'src/styles.css', 'index.html'];
   }
+
   const stage = String(context.stage || context.screen || 'landing').toLowerCase();
-  const base = STAGE_FILE_MAP[stage] || ['src/App.tsx'];
+  const q = `${stage} ${String(combinedText || '')}`.toLowerCase();
+  const stageMap = normApp === 'web' ? STAGE_FILE_MAP.web : STAGE_FILE_MAP.mobile;
+  let base = stageMap[stage] || null;
+  if (!base) {
+    if (q.includes('profile') || q.includes('milestone') || q.includes('next step') || q.includes('leaderboard') || q.includes('tier') || q.includes('xp')) {
+      base = stageMap.profile;
+    } else if (q.includes('improvement') || q.includes('changelog') || q.includes('whats new')) {
+      base = stageMap.improvements;
+    } else if (q.includes('campaign') || q.includes('validat') || q.includes('word box') || q.includes('witness')) {
+      base = stageMap.campaign_hub;
+    } else if (q.includes('codex')) {
+      base = stageMap.codex_reader;
+    } else if (q.includes('provenance')) {
+      base = stageMap.provenance;
+    } else if (q.includes('feedback') || q.includes('screenshot')) {
+      base = stageMap.feedback;
+    } else if (q.includes('search') || q.includes('concordance')) {
+      base = stageMap.search;
+    } else if (stage.includes('read') || stage.includes('scroll') || stage.includes('book_')) {
+      base = stageMap.scroll;
+    } else if (stage.includes('canon') || stage.includes('exploded')) {
+      base = stageMap.exploded;
+    } else {
+      base = stageMap.landing || ['src/App.tsx'];
+    }
+  }
   const files = [...base];
   if (context.bookId && !files.includes('src/data/bibleDataset.json')) {
     files.push('src/data/bibleDataset.json');
@@ -1464,6 +1605,24 @@ function guessSuggestedFiles(context = {}, app = 'mobile', combinedText = '') {
     files.push('src/data/intermediarySources.ts');
   }
   return files;
+}
+
+function sanitizeSuggestedFiles(rawFiles, context = {}, app = 'mobile', combinedText = '') {
+  const allowed = allowedRepoFilesForApp(app);
+  const cleaned = [];
+  if (Array.isArray(rawFiles)) {
+    for (const entry of rawFiles) {
+      const normalized = String(entry || '')
+        .trim()
+        .replace(/^\.?\//, '');
+      if (normalized && allowed.has(normalized) && !cleaned.includes(normalized)) {
+        cleaned.push(normalized);
+        if (cleaned.length >= 8) break;
+      }
+    }
+  }
+  if (cleaned.length > 0) return cleaned;
+  return guessSuggestedFiles(context, app, combinedText);
 }
 
 function buildContextSummary(context = {}) {
@@ -1554,13 +1713,21 @@ async function runGeminiTriage(item, { screenshotBase64, screenshotMimeType, aud
   const apiBase = String(env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
 
   const context = item.context || {};
-  const isConnections = item.app === 'connections';
+  const normApp = normalizeApp(item.app);
+  const isConnections = normApp === 'connections';
+  const isWeb = normApp === 'web';
   const appIntro = isConnections
     ? 'Connections Bible (a pure-white, mobile-first single-verse Bible exploration app across all 31,102 BSB/ESV verses with dual-leaf page swipes, Word Matches, categorized OpenBible/TSK Cross-References, Quick Guide orientation, Canon Tap game, and 3D Journey Constellation)'
-    : 'SOURCES Bible (a mobile & web Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, and an animated orientation)';
-  const filesHint = isConnections
-    ? "likely source files in Connections Bible (choose from: index.html, src/main.ts, src/styles.css, src/lib/bibleEngine.ts, src/lib/onboarding.ts, src/lib/versePicker.ts, src/lib/dailyState.ts, src/lib/feedbackStudio.ts, public/canon-tap/index.html, public/journey-3d/index.html)"
-    : 'likely source files in src/';
+    : isWeb
+      ? 'SOURCES Bible Web (a desktop & web Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, Verse Scroll Flow Inspector, Campaign Hub, Profile/Milestones drawer, and App Improvements feed)'
+      : 'SOURCES Bible Mobile (a mobile Scripture + manuscript provenance study app with 66 Bible books, Supporting Codices, Floating Scroll Reader, Reverse Provenance Sheet, Campaign Hub, and Profile/Milestones drawer)';
+  const allowedList = isConnections
+    ? CONNECTIONS_REPO_FILES
+    : isWeb
+      ? WEB_REPO_FILES
+      : MOBILE_REPO_FILES;
+  const repoLabel = isConnections ? 'Connections Bible' : isWeb ? 'SOURCES-Bible-Web' : 'SOURCES-Bible-Mobile';
+  const filesHint = `likely source files in ${repoLabel} (MUST ONLY choose real paths from: ${allowedList.join(', ')})`;
   const promptText = `You are the autonomous triage engineer for ${appIntro}.
 
 Analyze this user/owner feedback submission and return STRICT JSON matching this exact schema:
@@ -1579,6 +1746,7 @@ Analyze this user/owner feedback submission and return STRICT JSON matching this
 Rules:
 - Choose "NO_BRAINER" with riskLevel "low" and confidence >= 0.82 ONLY for unambiguous, non-subjective fixes: typos, misspellings, broken links, missing labels, clipped/overlapping UI elements shown in the annotated screenshot, obvious contrast/padding bugs, broken button handlers, or clear runtime crashes.
 - Choose "NEEDS_OWNER_DECISION" for any subjective design/theme change, new feature request, removing features, theological/translation preference, layout restructuring, or ambiguous request.
+- For "suggestedFiles", ONLY return real file paths from the allowed list for ${repoLabel}. Never invent or guess file names.
 
 Submission metadata:
 - App: ${item.app}
@@ -1653,9 +1821,12 @@ Submission metadata:
         transcript: String(parsed.transcript || item.transcript || ''),
         reasoning: String(parsed.reasoning || '').slice(0, 1000),
         riskLevel,
-        suggestedFiles: Array.isArray(parsed.suggestedFiles)
-          ? parsed.suggestedFiles.map(String).slice(0, 8)
-          : guessSuggestedFiles(context, item.app, `${item.text || ''} ${item.transcript || ''}`),
+        suggestedFiles: sanitizeSuggestedFiles(
+          parsed.suggestedFiles,
+          context,
+          item.app,
+          `${item.text || ''} ${item.transcript || ''}`
+        ),
         actionPlan: String(parsed.actionPlan || '').slice(0, 2000),
         engine: model,
       };
@@ -1842,7 +2013,7 @@ async function runFeedbackPipeline({
 
   if (ghToken) {
     const labels = isAutoAct
-      ? ['feedback', 'auto-act', 'no-brainer']
+      ? ['feedback', 'auto-act', 'no-brainer', 'agy-auto-fix-ready']
       : ['feedback', 'needs-decision'];
     const issueRes = await createGitHubIssue(env, repo, item, triage, labels, baseUrl);
     if (issueRes.ok && issueRes.data) {
@@ -1979,7 +2150,7 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
         repo,
         existing,
         triage,
-        ['feedback', 'owner-approved', 'auto-act'],
+        ['feedback', 'owner-approved', 'auto-act', 'agy-auto-fix-ready'],
         baseUrl
       );
       if (issueRes.ok && issueRes.data) {
@@ -1992,6 +2163,14 @@ async function executeOwnerApproval(db, env, baseUrl, existing, ownerNote = null
         githubStatus.reason = msg;
         console.warn(`[cf-approval] issue failed for ${existing.id} (${repo}):`, msg);
       }
+    } else {
+      await githubRequest(
+        env,
+        `/repos/${repo}/issues/${githubIssueNumber}/labels`,
+        { labels: ['owner-approved', 'auto-act', 'agy-auto-fix-ready'] },
+        'POST',
+        repo
+      ).catch(() => null);
     }
     const dispatchRes = await dispatchFeedbackFix(
       env,
@@ -3989,6 +4168,51 @@ const ONE_TIME_MILESTONE_KEYS = Object.keys(ENGAGEMENT_EVENT_CATALOG).filter(
   (k) => ENGAGEMENT_EVENT_CATALOG[k].oneTime
 );
 
+const CONTRIBUTION_MILESTONE_KEYS = [
+  'validate_word',
+  'propose_mapping_fix',
+  'submit_feedback',
+];
+
+const PROFILE_MILESTONE_KEYS = [
+  ...ONE_TIME_MILESTONE_KEYS,
+  ...CONTRIBUTION_MILESTONE_KEYS,
+];
+
+function normalizeEngagementEventKey(eventKey) {
+  const key = String(eventKey || '').trim();
+  if (key === 'propose_fix') return 'propose_mapping_fix';
+  return key;
+}
+
+function toIsoTimestampOrNull(rawTs) {
+  if (rawTs === null || rawTs === undefined || rawTs === '') return null;
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0) {
+    return new Date(rawTs).toISOString();
+  }
+  const num = Number(rawTs);
+  if (Number.isFinite(num) && num > 0) {
+    return new Date(num).toISOString();
+  }
+  const parsed = Date.parse(String(rawTs).trim());
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+function earliestIsoTimestamp(...candidates) {
+  let bestMs = Infinity;
+  let bestIso = null;
+  for (const c of candidates) {
+    const iso = toIsoTimestampOrNull(c);
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms < bestMs) {
+      bestMs = ms;
+      bestIso = iso;
+    }
+  }
+  return bestIso;
+}
+
 function computeTierLevelFromMetrics({
   xp = 0,
   validations = 0,
@@ -4017,7 +4241,7 @@ function anonymousLeaderboardPlaceholder(id, tierName = 'Explorer') {
 
 function computeEngagementProfile(
   events = [],
-  { authUser = null, contributor = null, unreadNotifications = 0, rank = null } = {}
+  { authUser = null, contributor = null, unreadNotifications = 0, rank = null, historical = null } = {}
 ) {
   let xp = 0;
   let validations = 0;
@@ -4027,19 +4251,51 @@ function computeEngagementProfile(
   let feedbackActedOn = 0;
   let offlinePacks = 0;
   const completedMilestoneTimes = new Map();
+  const firstActionTimes = new Map();
 
   for (const ev of events) {
-    const key = String(ev.event_key || ev.eventKey || '');
+    const key = normalizeEngagementEventKey(ev.event_key || ev.eventKey || '');
     const evXp = Number(ev.xp || 0);
+    const evCreatedAt = ev.created_at || ev.createdAt || null;
     xp += Number.isFinite(evXp) ? evXp : 0;
-    if (key === 'validate_word' || key === 'approve_clean_verse') validations += 1;
-    if (key === 'propose_mapping_fix') proposedFixes += 1;
+    if (key === 'validate_word' || key === 'approve_clean_verse') {
+      validations += 1;
+      if (!firstActionTimes.has('validate_word')) {
+        firstActionTimes.set('validate_word', evCreatedAt);
+      }
+    }
+    if (key === 'propose_mapping_fix') {
+      proposedFixes += 1;
+      if (!firstActionTimes.has('propose_mapping_fix')) {
+        firstActionTimes.set('propose_mapping_fix', evCreatedAt);
+      }
+    }
     if (key === 'mapping_accepted') acceptedMappings += 1;
-    if (key === 'submit_feedback') feedbackSubmitted += 1;
+    if (key === 'submit_feedback') {
+      feedbackSubmitted += 1;
+      if (!firstActionTimes.has('submit_feedback')) {
+        firstActionTimes.set('submit_feedback', evCreatedAt);
+      }
+    }
     if (key === 'feedback_acted_on') feedbackActedOn += 1;
     if (key === 'download_offline_pack') offlinePacks += 1;
     if (ENGAGEMENT_EVENT_CATALOG[key]?.oneTime && !completedMilestoneTimes.has(key)) {
-      completedMilestoneTimes.set(key, ev.created_at || ev.createdAt || null);
+      completedMilestoneTimes.set(key, evCreatedAt);
+    }
+  }
+
+  if (historical && typeof historical === 'object') {
+    validations = Math.max(validations, Number(historical.validations || 0));
+    proposedFixes = Math.max(proposedFixes, Number(historical.proposedFixes || 0));
+    feedbackSubmitted = Math.max(feedbackSubmitted, Number(historical.feedbackSubmitted || 0));
+    if (!firstActionTimes.has('validate_word') && historical.firstValidationAt) {
+      firstActionTimes.set('validate_word', historical.firstValidationAt);
+    }
+    if (!firstActionTimes.has('propose_mapping_fix') && historical.firstProposedFixAt) {
+      firstActionTimes.set('propose_mapping_fix', historical.firstProposedFixAt);
+    }
+    if (!firstActionTimes.has('submit_feedback') && historical.firstFeedbackAt) {
+      firstActionTimes.set('submit_feedback', historical.firstFeedbackAt);
     }
   }
 
@@ -4057,15 +4313,34 @@ function computeEngagementProfile(
     ? Math.max(0, Math.min(100, Math.round((xp / Math.max(1, nextTier.minXp)) * 100)))
     : 100;
 
-  const milestones = ONE_TIME_MILESTONE_KEYS.map((key) => {
+  const milestones = PROFILE_MILESTONE_KEYS.map((key) => {
     const def = ENGAGEMENT_EVENT_CATALOG[key];
-    const completedAt = completedMilestoneTimes.get(key) || null;
+    if (def.oneTime) {
+      const completedAt = completedMilestoneTimes.get(key) || null;
+      const completed = completedMilestoneTimes.has(key);
+      return {
+        key,
+        label: def.label,
+        xp: def.xp,
+        tier: def.tier,
+        completed,
+        count: completed ? 1 : 0,
+        completedAt,
+      };
+    }
+    let count = 0;
+    if (key === 'validate_word') count = validations;
+    else if (key === 'propose_mapping_fix') count = proposedFixes;
+    else if (key === 'submit_feedback') count = feedbackSubmitted;
+    const completed = count > 0;
+    const completedAt = completed ? firstActionTimes.get(key) || null : null;
     return {
       key,
       label: def.label,
       xp: def.xp,
       tier: def.tier,
-      completed: completedMilestoneTimes.has(key),
+      completed,
+      count,
       completedAt,
     };
   });
@@ -4108,16 +4383,174 @@ function computeEngagementProfile(
   };
 }
 
-async function getEngagementEventsForActor(db, { userId = null, anonUid = null } = {}) {
+async function getLinkedActorUids(db, { userId = null, anonUid = null } = {}) {
+  const uids = new Set();
+  const cleanAnon = anonUid ? String(anonUid).trim().slice(0, 128) : null;
+  if (cleanAnon && cleanAnon !== 'anon' && cleanAnon !== 'anon_unknown') {
+    uids.add(cleanAnon);
+  }
+  if (userId) {
+    uids.add(`user_${userId}`);
+    const [cRes, eRes, bRes, fRes] = await Promise.all([
+      db.prepare(`SELECT voter_uid FROM contributors WHERE user_id = ?`).bind(userId).all().catch(() => null),
+      db.prepare(`SELECT DISTINCT actor_uid FROM engagement_events WHERE user_id = ?`).bind(userId).all().catch(() => null),
+      db.prepare(`SELECT DISTINCT reporter_uid FROM bbox_fixes WHERE user_id = ?`).bind(userId).all().catch(() => null),
+      db.prepare(`SELECT DISTINCT anon_user_id FROM feedback WHERE user_id = ?`).bind(userId).all().catch(() => null),
+    ]);
+    for (const r of cRes?.results || []) {
+      const v = r?.voter_uid ? String(r.voter_uid).trim() : '';
+      if (v && v !== 'anon' && v !== 'anon_unknown') uids.add(v);
+    }
+    for (const r of eRes?.results || []) {
+      const v = r?.actor_uid ? String(r.actor_uid).trim() : '';
+      if (v && v !== 'anon' && v !== 'anon_unknown') uids.add(v);
+    }
+    for (const r of bRes?.results || []) {
+      const v = r?.reporter_uid ? String(r.reporter_uid).trim() : '';
+      if (v && v !== 'anon' && v !== 'anon_unknown') uids.add(v);
+    }
+    for (const r of fRes?.results || []) {
+      const v = r?.anon_user_id ? String(r.anon_user_id).trim() : '';
+      if (v && v !== 'anon' && v !== 'anon_unknown') uids.add(v);
+    }
+  }
+  return Array.from(uids).slice(0, 40);
+}
+
+async function getHistoricalEngagementActivity(db, { userId = null, linkedUids = [] } = {}) {
+  const uids = (Array.isArray(linkedUids) ? linkedUids : [])
+    .map((u) => String(u || '').trim())
+    .filter((u) => u && u !== 'anon' && u !== 'anon_unknown')
+    .slice(0, 40);
+
+  if (!userId && uids.length === 0) {
+    return {
+      validations: 0,
+      proposedFixes: 0,
+      feedbackSubmitted: 0,
+      firstValidationAt: null,
+      firstProposedFixAt: null,
+      firstFeedbackAt: null,
+    };
+  }
+
+  const placeholders = uids.map(() => '?').join(', ');
+
+  const votesPromise =
+    uids.length > 0
+      ? db
+          .prepare(
+            `SELECT
+               COALESCE(SUM(CASE WHEN LOWER(verdict) != 'fix' THEN 1 ELSE 0 END), 0) AS val_count,
+               MIN(CASE WHEN LOWER(verdict) != 'fix' THEN created_at ELSE NULL END) AS first_val_ts,
+               COALESCE(SUM(CASE WHEN LOWER(verdict) = 'fix' THEN 1 ELSE 0 END), 0) AS fix_count,
+               MIN(CASE WHEN LOWER(verdict) = 'fix' THEN created_at ELSE NULL END) AS first_fix_ts
+             FROM word_validation_votes
+             WHERE voter_uid IN (${placeholders})`
+          )
+          .bind(...uids)
+          .first()
+          .catch(() => null)
+      : Promise.resolve(null);
+
+  let bboxSql = null;
+  let bboxBinds = [];
+  if (userId && uids.length > 0) {
+    bboxSql = `SELECT COUNT(*) AS c, MIN(created_at) AS first_ts FROM bbox_fixes WHERE user_id = ? OR (reporter_uid IN (${placeholders}) AND (user_id IS NULL OR user_id = '' OR user_id = ?))`;
+    bboxBinds = [userId, ...uids, userId];
+  } else if (userId) {
+    bboxSql = `SELECT COUNT(*) AS c, MIN(created_at) AS first_ts FROM bbox_fixes WHERE user_id = ?`;
+    bboxBinds = [userId];
+  } else if (uids.length > 0) {
+    bboxSql = `SELECT COUNT(*) AS c, MIN(created_at) AS first_ts FROM bbox_fixes WHERE reporter_uid IN (${placeholders})`;
+    bboxBinds = [...uids];
+  }
+  const bboxPromise = bboxSql
+    ? db.prepare(bboxSql).bind(...bboxBinds).first().catch(() => null)
+    : Promise.resolve(null);
+
+  let fbSql = null;
+  let fbBinds = [];
+  if (userId && uids.length > 0) {
+    fbSql = `SELECT COUNT(*) AS c, MIN(created_at) AS first_ts FROM feedback WHERE (user_id = ? OR (anon_user_id IN (${placeholders}) AND (user_id IS NULL OR user_id = '' OR user_id = ?))) AND LOWER(app) IN ('web', 'mobile')`;
+    fbBinds = [userId, ...uids, userId];
+  } else if (userId) {
+    fbSql = `SELECT COUNT(*) AS c, MIN(created_at) AS first_ts FROM feedback WHERE user_id = ? AND LOWER(app) IN ('web', 'mobile')`;
+    fbBinds = [userId];
+  } else if (uids.length > 0) {
+    fbSql = `SELECT COUNT(*) AS c, MIN(created_at) AS first_ts FROM feedback WHERE anon_user_id IN (${placeholders}) AND LOWER(app) IN ('web', 'mobile')`;
+    fbBinds = [...uids];
+  }
+  const fbPromise = fbSql
+    ? db.prepare(fbSql).bind(...fbBinds).first().catch(() => null)
+    : Promise.resolve(null);
+
+  let contribSql = null;
+  let contribBinds = [];
+  if (userId && uids.length > 0) {
+    contribSql = `SELECT COALESCE(SUM(verifications_count), 0) AS ver_c, COALESCE(SUM(proposals_count), 0) AS prop_c, MIN(created_at) AS first_ts FROM contributors WHERE user_id = ? OR (voter_uid IN (${placeholders}) AND (user_id IS NULL OR user_id = '' OR user_id = ?))`;
+    contribBinds = [userId, ...uids, userId];
+  } else if (userId) {
+    contribSql = `SELECT COALESCE(SUM(verifications_count), 0) AS ver_c, COALESCE(SUM(proposals_count), 0) AS prop_c, MIN(created_at) AS first_ts FROM contributors WHERE user_id = ?`;
+    contribBinds = [userId];
+  } else if (uids.length > 0) {
+    contribSql = `SELECT COALESCE(SUM(verifications_count), 0) AS ver_c, COALESCE(SUM(proposals_count), 0) AS prop_c, MIN(created_at) AS first_ts FROM contributors WHERE voter_uid IN (${placeholders})`;
+    contribBinds = [...uids];
+  }
+  const contribPromise = contribSql
+    ? db.prepare(contribSql).bind(...contribBinds).first().catch(() => null)
+    : Promise.resolve(null);
+
+  const [votesRow, bboxRow, fbRow, contribRow] = await Promise.all([
+    votesPromise,
+    bboxPromise,
+    fbPromise,
+    contribPromise,
+  ]);
+
+  const voteValCount = Number(votesRow?.val_count || 0);
+  const voteFixCount = Number(votesRow?.fix_count || 0);
+  const bboxCount = Number(bboxRow?.c || 0);
+  const fbCount = Number(fbRow?.c || 0);
+  const contribVer = Number(contribRow?.ver_c || 0);
+  const contribProp = Number(contribRow?.prop_c || 0);
+  const contribNonFix = Math.max(0, contribVer - contribProp);
+
+  const validations = Math.max(voteValCount, contribNonFix);
+  const proposedFixes = Math.max(voteFixCount, contribProp) + bboxCount;
+  const feedbackSubmitted = fbCount;
+
+  return {
+    validations,
+    proposedFixes,
+    feedbackSubmitted,
+    firstValidationAt: earliestIsoTimestamp(
+      votesRow?.first_val_ts,
+      voteValCount === 0 && contribNonFix > 0 ? contribRow?.first_ts : null
+    ),
+    firstProposedFixAt: earliestIsoTimestamp(
+      votesRow?.first_fix_ts,
+      bboxRow?.first_ts,
+      voteFixCount === 0 && contribProp > 0 ? contribRow?.first_ts : null
+    ),
+    firstFeedbackAt: toIsoTimestampOrNull(fbRow?.first_ts),
+  };
+}
+
+async function getEngagementEventsForActor(db, { userId = null, anonUid = null, linkedUids = null } = {}) {
   await ensureAuthEngagementTables(db);
-  if (userId && anonUid) {
+  const uids = Array.isArray(linkedUids)
+    ? linkedUids
+    : await getLinkedActorUids(db, { userId, anonUid });
+  if (userId && uids.length > 0) {
+    const placeholders = uids.map(() => '?').join(', ');
     const res = await db
       .prepare(
         `SELECT * FROM engagement_events
-         WHERE user_id = ? OR (actor_uid = ? AND (user_id IS NULL OR user_id = ''))
+         WHERE user_id = ? OR (actor_uid IN (${placeholders}) AND (user_id IS NULL OR user_id = '' OR user_id = ?))
          ORDER BY id ASC`
       )
-      .bind(userId, anonUid)
+      .bind(userId, ...uids, userId)
       .all();
     return res?.results || [];
   }
@@ -4128,10 +4561,11 @@ async function getEngagementEventsForActor(db, { userId = null, anonUid = null }
       .all();
     return res?.results || [];
   }
-  if (anonUid) {
+  if (uids.length > 0) {
+    const placeholders = uids.map(() => '?').join(', ');
     const res = await db
-      .prepare(`SELECT * FROM engagement_events WHERE actor_uid = ? ORDER BY id ASC`)
-      .bind(anonUid)
+      .prepare(`SELECT * FROM engagement_events WHERE actor_uid IN (${placeholders}) ORDER BY id ASC`)
+      .bind(...uids)
       .all();
     return res?.results || [];
   }
@@ -4436,8 +4870,10 @@ async function getEngagementProfileForActor(db, { authUser = null, anonUid = nul
   await ensureAuthEngagementTables(db);
   const userId = authUser?.id || null;
   const cleanAnon = anonUid ? String(anonUid).trim().slice(0, 128) : null;
-  const [events, unreadNotifications, contributor, unifiedPool] = await Promise.all([
-    getEngagementEventsForActor(db, { userId, anonUid: cleanAnon }),
+  const linkedUids = await getLinkedActorUids(db, { userId, anonUid: cleanAnon });
+  const [events, historical, unreadNotifications, contributor, unifiedPool] = await Promise.all([
+    getEngagementEventsForActor(db, { userId, anonUid: cleanAnon, linkedUids }),
+    getHistoricalEngagementActivity(db, { userId, linkedUids }),
     getUnreadNotificationCount(db, { userId, anonUid: cleanAnon }),
     cleanAnon
       ? db.prepare(`SELECT * FROM contributors WHERE voter_uid = ? LIMIT 1`).bind(cleanAnon).first()
@@ -4450,6 +4886,7 @@ async function getEngagementProfileForActor(db, { authUser = null, anonUid = nul
     authUser,
     contributor,
     unreadNotifications,
+    historical,
   });
   const selfIdx =
     userId || cleanAnon
@@ -4479,6 +4916,35 @@ async function getEngagementProfileForActor(db, { authUser = null, anonUid = nul
           anonUid: cleanAnon,
           pool: unifiedPool,
         });
+  const finalValidations = Math.max(
+    preliminary.counts.validations,
+    selfEntry ? selfEntry.validations : 0
+  );
+  const finalProposedFixes = Math.max(
+    preliminary.counts.proposedFixes,
+    selfEntry ? selfEntry.proposalsCount : 0
+  );
+  const finalAcceptedMappings = Math.max(
+    preliminary.counts.acceptedMappings,
+    selfEntry ? selfEntry.acceptedMappings : 0
+  );
+  const finalFeedbackActedOn = Math.max(
+    preliminary.counts.feedbackActedOn,
+    selfEntry ? selfEntry.feedbackActedOn : 0
+  );
+  const finalFeedbackSubmitted = preliminary.counts.feedbackSubmitted;
+  const milestones = preliminary.milestones.map((m) => {
+    if (m.key === 'validate_word') {
+      return { ...m, completed: finalValidations > 0, count: finalValidations };
+    }
+    if (m.key === 'propose_mapping_fix') {
+      return { ...m, completed: finalProposedFixes > 0, count: finalProposedFixes };
+    }
+    if (m.key === 'submit_feedback') {
+      return { ...m, completed: finalFeedbackSubmitted > 0, count: finalFeedbackSubmitted };
+    }
+    return m;
+  });
   return {
     ...preliminary,
     xp: effectiveXp,
@@ -4486,11 +4952,13 @@ async function getEngagementProfileForActor(db, { authUser = null, anonUid = nul
     nextTier,
     progressPct,
     tiers,
+    milestones,
     counts: {
       ...preliminary.counts,
-      validations: selfEntry ? selfEntry.validations : preliminary.counts.validations,
-      acceptedMappings: selfEntry ? selfEntry.acceptedMappings : preliminary.counts.acceptedMappings,
-      feedbackActedOn: selfEntry ? selfEntry.feedbackActedOn : preliminary.counts.feedbackActedOn,
+      validations: finalValidations,
+      proposedFixes: finalProposedFixes,
+      acceptedMappings: finalAcceptedMappings,
+      feedbackActedOn: finalFeedbackActedOn,
     },
     rank,
   };
@@ -4673,12 +5141,14 @@ async function recordEngagementEvent(
   }
 ) {
   await ensureAuthEngagementTables(db);
-  const def = ENGAGEMENT_EVENT_CATALOG[eventKey];
+  const normalizedEventKey = normalizeEngagementEventKey(eventKey);
+  const def = ENGAGEMENT_EVENT_CATALOG[normalizedEventKey];
   if (!def) {
     const err = new Error(`Unsupported eventKey "${eventKey}"`);
     err.statusCode = 400;
     throw err;
   }
+  eventKey = normalizedEventKey;
 
   let resolvedUserId = userId ? String(userId).trim().slice(0, 128) : null;
   const cleanActorUid = actorUid
@@ -7744,7 +8214,13 @@ export default {
         await ensureAuthEngagementTables(db);
         const authUser = await resolveAuthUser(db, request);
         const reporterUid = String(
-          payload.anonUid || payload.anonUserId || payload.voterUid || ''
+          payload.anonUid ||
+            payload.anon_uid ||
+            payload.anonUserId ||
+            payload.voterUid ||
+            payload.voter_uid ||
+            payload.reporterUid ||
+            ''
         )
           .trim()
           .slice(0, 128) || null;
@@ -7788,6 +8264,14 @@ export default {
             now
           )
           .run();
+
+        if (authUser?.id && reporterUid) {
+          await db
+            .prepare(`UPDATE contributors SET user_id = COALESCE(NULLIF(user_id, ''), ?) WHERE voter_uid = ?`)
+            .bind(authUser.id, reporterUid)
+            .run()
+            .catch(() => null);
+        }
 
         if (reporterUid || authUser?.id) {
           await recordEngagementEvent(db, {
@@ -7866,7 +8350,12 @@ export default {
 
         const context =
           payload.context && typeof payload.context === 'object' ? payload.context : {};
-        const anonUserId = String(payload.anonUserId || payload.anonUid || 'anon_unknown').slice(0, 128);
+        const appName = normalizeApp(payload.app);
+        const anonUserId = String(
+          payload.anonUserId || payload.anonUid || payload.anon_uid || payload.voterUid || payload.voter_uid || 'anon_unknown'
+        )
+          .trim()
+          .slice(0, 128) || 'anon_unknown';
         const now = Date.now();
         await db
           .prepare(
@@ -7877,7 +8366,7 @@ export default {
           )
           .bind(
             id,
-            normalizeApp(payload.app),
+            appName,
             anonUserId,
             authUser?.id || null,
             String(payload.sessionId || '').slice(0, 128),
@@ -7894,12 +8383,20 @@ export default {
           )
           .run();
 
-        if ((anonUserId && anonUserId !== 'anon_unknown') || authUser?.id) {
+        if (authUser?.id && anonUserId && anonUserId !== 'anon_unknown') {
+          await db
+            .prepare(`UPDATE contributors SET user_id = COALESCE(NULLIF(user_id, ''), ?) WHERE voter_uid = ?`)
+            .bind(authUser.id, anonUserId)
+            .run()
+            .catch(() => null);
+        }
+
+        if (isSourcesBibleApp(appName) && ((anonUserId && anonUserId !== 'anon_unknown') || authUser?.id)) {
           await recordEngagementEvent(db, {
             actorUid: anonUserId !== 'anon_unknown' ? anonUserId : null,
             userId: authUser?.id || null,
             eventKey: 'submit_feedback',
-            meta: { feedbackId: id, category: payload.category || 'UI' },
+            meta: { feedbackId: id, app: appName, category: payload.category || 'UI' },
           }).catch(() => null);
         }
 
@@ -8709,7 +9206,14 @@ export default {
         const wordKey = String(body?.wordKey ?? body?.word_key ?? '').trim().slice(0, 200);
         const verdict = String(body?.verdict || '').trim().toLowerCase();
         const voterUid =
-          String(body?.voterUid ?? body?.voter_uid ?? body?.anonUserId ?? 'anon')
+          String(
+            body?.voterUid ??
+              body?.voter_uid ??
+              body?.anonUid ??
+              body?.anon_uid ??
+              body?.anonUserId ??
+              'anon'
+          )
             .trim()
             .slice(0, 128) || 'anon';
         const rawSource = String(body?.source || 'bonus_sprint').trim().toLowerCase();
@@ -9193,7 +9697,7 @@ export default {
         if (authUser?.id && voterUid && voterUid !== 'anon') {
           await db
             .prepare(
-              `UPDATE contributors SET user_id = COALESCE(user_id, ?) WHERE voter_uid = ?`
+              `UPDATE contributors SET user_id = COALESCE(NULLIF(user_id, ''), ?) WHERE voter_uid = ?`
             )
             .bind(authUser.id, voterUid)
             .run()

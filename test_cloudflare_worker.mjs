@@ -189,7 +189,38 @@ async function runTests() {
               confidence: 0.96,
               reason: 'Solid gold box cleanly encloses the ancient ink letters.',
             }
-          : nextGeminiDecision === 'NO_BRAINER'
+          : nextGeminiDecision === 'HALLUCINATED_WEB'
+            ? {
+                decision: 'NO_BRAINER',
+                confidence: 0.93,
+                title: 'Fix typo in Profile Next Steps checklist',
+                summary: 'Typo in Next Steps milestone label.',
+                transcript: '',
+                reasoning: 'Unambiguous label typo fix in profile drawer.',
+                riskLevel: 'low',
+                suggestedFiles: [
+                  'src/components/FakeHallucinatedModal.tsx',
+                  'src/components/CosmicBibleScene.tsx',
+                  'src/components/EngagementProfileDrawer.tsx',
+                ],
+                actionPlan: 'Fix label typo in EngagementProfileDrawer.tsx.',
+              }
+            : nextGeminiDecision === 'HALLUCINATED_ALL_FAKE'
+              ? {
+                  decision: 'NO_BRAINER',
+                  confidence: 0.92,
+                  title: 'Fix broken label in Web scroll reader',
+                  summary: 'Broken label in VerseScrollFlowInspector.',
+                  transcript: '',
+                  reasoning: 'Clear UI label defect.',
+                  riskLevel: 'low',
+                  suggestedFiles: [
+                    'src/components/DoesNotExist.tsx',
+                    'src/components/FloatingScrollReader.tsx',
+                  ],
+                  actionPlan: 'Update scroll inspector label.',
+                }
+              : nextGeminiDecision === 'NO_BRAINER'
             ? {
                 decision: 'NO_BRAINER',
                 confidence: 0.94,
@@ -371,6 +402,12 @@ async function runTests() {
             html_url: 'https://github.com/joeyspinny/SOURCES-Bible-Mobile/issues/42',
           }),
           { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (/\/issues\/\d+\/labels$/.test(url)) {
+        return new Response(
+          JSON.stringify((parsedBody?.labels || []).map((name) => ({ name }))),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
       if (/\/issues\/\d+\/comments$/.test(url)) {
@@ -4920,6 +4957,395 @@ async function runTests() {
     } finally {
       globalThis.fetch = originalFetch11;
       db11.sqlite.close();
+    }
+
+    // 21. Web #25 Contribution Milestones (live + retroactive D1 inference + cross-UID aggregation)
+    //     + Real Repo Suggested Files + agy-auto-fix-ready Issue Labeling
+    const db12 = createMockD1();
+    const pending12 = [];
+    const ctx12 = { waitUntil: (p) => pending12.push(p) };
+    const env12 = {
+      ...env,
+      DB: db12,
+      GEMINI_API_KEY: 'test-gemini-key',
+      GITHUB_TOKEN: 'test-gh-token',
+      GOOGLE_CLIENT_ID: 'g-client-id',
+      GOOGLE_CLIENT_SECRET: 'g-client-secret',
+      AUTH_SESSION_SECRET: 'test-auth-hmac-secret',
+    };
+    const call12 = (pathname, opts = {}) =>
+      worker.fetch(
+        new Request(`${baseUrl}${pathname}`, {
+          method: opts.method || 'GET',
+          headers: opts.headers || {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        }),
+        env12,
+        ctx12
+      );
+    try {
+      // 21a. Live action milestone completion: validate_word, propose_mapping_fix, submit_feedback
+      await call12('/api/validations/seed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Superuser-Key': 'scrolls-admin' },
+        body: {
+          items: [
+            {
+              wordKey: '1qisa-a:isaiah:53:6:0',
+              manuscriptId: '1qisa-a',
+              manuscriptName: 'Great Isaiah Scroll',
+              language: 'Hebrew',
+              imagePath: '/images/dss/1qisa-a/col_44.jpg',
+              bookId: 'isaiah',
+              chapter: 53,
+              verse: 6,
+              wordIdx: 0,
+              origWord: 'כֻּלָּנוּ',
+              gloss: 'All we',
+              aiBoxPct: { x: 20, y: 30, w: 6, h: 2.5 },
+              status: 'unvalidated',
+            },
+            {
+              wordKey: '1qisa-a:isaiah:53:6:1',
+              manuscriptId: '1qisa-a',
+              manuscriptName: 'Great Isaiah Scroll',
+              language: 'Hebrew',
+              imagePath: '/images/dss/1qisa-a/col_44.jpg',
+              bookId: 'isaiah',
+              chapter: 53,
+              verse: 6,
+              wordIdx: 1,
+              origWord: 'כַּצֹּאן',
+              gloss: 'like sheep',
+              aiBoxPct: { x: 27, y: 30, w: 6, h: 2.5 },
+              status: 'unvalidated',
+            },
+          ],
+        },
+      });
+
+      // Before any actions, all 3 contribution milestones are present in milestones[] with completed: false
+      const initialMe = await (await call12('/api/auth/me?anonUid=web_live_u1')).json();
+      assert.equal(initialMe.ok, true);
+      const getMs = (prof, key) => prof.milestones.find((m) => m.key === key);
+      assert.equal(getMs(initialMe.engagement, 'validate_word')?.completed, false);
+      assert.equal(getMs(initialMe.engagement, 'propose_mapping_fix')?.completed, false);
+      assert.equal(getMs(initialMe.engagement, 'submit_feedback')?.completed, false);
+
+      // Step 1: Validate a word -> validate_word becomes completed: true, count: 1
+      const voteYesRes = await call12('/api/validations/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          wordKey: '1qisa-a:isaiah:53:6:0',
+          verdict: 'yes',
+          voterUid: 'web_live_u1',
+          source: 'web_viewer',
+        },
+      });
+      assert.equal(voteYesRes.status, 200);
+      const afterVoteMe = await (await call12('/api/auth/me?anonUid=web_live_u1')).json();
+      assert.equal(getMs(afterVoteMe.engagement, 'validate_word')?.completed, true);
+      assert.equal(getMs(afterVoteMe.engagement, 'validate_word')?.count, 1);
+      assert.equal(getMs(afterVoteMe.engagement, 'propose_mapping_fix')?.completed, false);
+      assert.equal(getMs(afterVoteMe.engagement, 'submit_feedback')?.completed, false);
+
+      // Step 2: Adjust a box via /api/bbox-fixes -> propose_mapping_fix becomes completed: true
+      nextGeminiDecision = 'BBOX_VERIFY';
+      const bboxRes = await call12('/api/bbox-fixes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          bookId: 'isaiah',
+          bookName: 'Isaiah',
+          chapter: 53,
+          verse: 6,
+          manuscriptId: '1qisa-a',
+          manuscriptName: 'Great Isaiah Scroll',
+          wordIdx: 1,
+          oldBoxPct: { x: 27, y: 30, w: 6, h: 2.5 },
+          newBoxPct: { x: 27.5, y: 30.2, w: 5.8, h: 2.4 },
+          oldBoxPx: { x: 270, y: 300, w: 60, h: 25 },
+          newBoxPx: { x: 275, y: 302, w: 58, h: 24 },
+          anonUid: 'web_live_u1',
+        },
+      });
+      assert.equal(bboxRes.status, 202);
+      await Promise.allSettled(pending12.splice(0));
+      const afterBboxMe = await (await call12('/api/engagement/me?anonUid=web_live_u1')).json();
+      assert.equal(getMs(afterBboxMe.engagement, 'propose_mapping_fix')?.completed, true);
+      assert.equal(getMs(afterBboxMe.engagement, 'propose_mapping_fix')?.count, 1);
+
+      // Step 3: Submit Web feedback -> submit_feedback becomes completed: true
+      nextGeminiDecision = 'NO_BRAINER';
+      const fbWebRes = await call12('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'web',
+          anonUserId: 'web_live_u1',
+          sessionId: 'sess_web_1',
+          category: 'UI',
+          text: 'Small typo in Profile Next Steps label',
+          context: { stage: 'profile' },
+        },
+      });
+      assert.equal(fbWebRes.status, 201);
+      await Promise.allSettled(pending12.splice(0));
+      const afterFbMe = await (await call12('/api/auth/me?anonUid=web_live_u1')).json();
+      assert.equal(getMs(afterFbMe.engagement, 'validate_word')?.completed, true);
+      assert.equal(getMs(afterFbMe.engagement, 'propose_mapping_fix')?.completed, true);
+      assert.equal(getMs(afterFbMe.engagement, 'submit_feedback')?.completed, true);
+      assert.equal(getMs(afterFbMe.engagement, 'submit_feedback')?.count, 1);
+
+      // Connections Bible feedback must NOT complete submit_feedback for a SOURCES Bible guest
+      await call12('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'connections',
+          anonUserId: 'conn_only_u1',
+          sessionId: 'sess_conn_1',
+          category: 'UI',
+          text: 'Typo in Connections compass',
+        },
+      });
+      await Promise.allSettled(pending12.splice(0));
+      const connMe = await (await call12('/api/auth/me?anonUid=conn_only_u1')).json();
+      assert.equal(getMs(connMe.engagement, 'submit_feedback')?.completed, false);
+
+      // 21b. Retroactive D1 inference + cross-UID aggregation (without engagement_events rows!)
+      const retroStart = await call12(
+        '/api/auth/start/google?redirect=https://sources-bible.pages.dev/&anonUid=retro_primary_uid'
+      );
+      const retroState = new URL(retroStart.headers.get('Location')).searchParams.get('state');
+      const retroCb = await call12(
+        `/api/auth/callback/google?code=g_code_1&state=${encodeURIComponent(retroState)}`
+      );
+      const retroToken = new URL(retroCb.headers.get('Location')).searchParams.get('auth_token');
+      const retroMeInit = await (
+        await call12('/api/auth/me', { headers: { Authorization: `Bearer ${retroToken}` } })
+      ).json();
+      const retroUserId = retroMeInit.user.id;
+      const nowMs = Date.now();
+
+      // Seed historical rows across MULTIPLE actor UIDs (linked via contributors / user_id) with ZERO engagement_events!
+      db12.sqlite
+        .prepare(
+          `INSERT INTO contributors (
+            voter_uid, display_name, verifications_count, proposals_count, confirmations_count,
+            xp, show_on_leaderboard, user_id, last_campaign, updated_at, created_at
+          ) VALUES (?, ?, 2, 1, 1, 45, 0, ?, 'finish-isaiah', ?, ?)`
+        )
+        .run('retro_voter_device_a', 'Retro Scholar', retroUserId, nowMs, nowMs - 50000);
+
+      db12.sqlite
+        .prepare(
+          `INSERT INTO word_validation_votes (
+            id, word_key, voter_uid, contributor_name, voter_role, verdict, proposed_box_pct_json, source, created_at
+          ) VALUES (?, ?, ?, ?, 'user', 'yes', NULL, 'web_viewer', ?)`
+        )
+        .run('wv_retro_1', '1qisa-a:isaiah:53:6:0', 'retro_voter_device_a', 'Retro Scholar', nowMs - 40000);
+
+      db12.sqlite
+        .prepare(
+          `INSERT INTO bbox_fixes (
+            id, book_id, book_name, chapter, verse, manuscript_id, manuscript_name,
+            folio, col_num, word_idx, ancient_letters, original_word, gloss,
+            old_box_pct_json, new_box_pct_json, old_box_px_json, new_box_px_json,
+            reporter_uid, user_id, status, created_at, updated_at
+          ) VALUES (?, 'isaiah', 'Isaiah', 53, 6, '1qisa-a', 'Great Isaiah Scroll', '', 1, 1, '', '', '', '{}', '{}', '{}', '{}', ?, ?, 'verified', ?, ?)`
+        )
+        .run('bbox_retro_1', 'retro_bbox_device_b', retroUserId, nowMs - 30000, nowMs - 30000);
+
+      db12.sqlite
+        .prepare(
+          `INSERT INTO feedback (
+            id, app, anon_user_id, user_id, session_id, text, transcript, category, status, created_at, updated_at
+          ) VALUES (?, 'web', ?, ?, 's_retro', 'Legacy feedback note', '', 'UI', 'resolved', ?, ?)`
+        )
+        .run('fb_retro_1', 'retro_telemetry_uid_c', retroUserId, nowMs - 20000, nowMs - 20000);
+
+      // Also insert a Connections feedback under same user_id — must NOT inflate Web/Mobile submit_feedback count
+      db12.sqlite
+        .prepare(
+          `INSERT INTO feedback (
+            id, app, anon_user_id, user_id, session_id, text, transcript, category, status, created_at, updated_at
+          ) VALUES (?, 'connections', ?, ?, 's_conn', 'Connections note', '', 'UI', 'resolved', ?, ?)`
+        )
+        .run('fb_retro_conn', 'retro_conn_uid', retroUserId, nowMs - 10000, nowMs - 10000);
+
+      // Query from a brand-new browser device UID while authenticated -> all 3 inferred retroactively!
+      const retroMeAfter = await (
+        await call12('/api/auth/me?anonUid=brand_new_device_uid', {
+          headers: { Authorization: `Bearer ${retroToken}` },
+        })
+      ).json();
+      assert.equal(getMs(retroMeAfter.engagement, 'validate_word')?.completed, true);
+      assert.ok(getMs(retroMeAfter.engagement, 'validate_word')?.count >= 1);
+      assert.equal(getMs(retroMeAfter.engagement, 'propose_mapping_fix')?.completed, true);
+      assert.ok(getMs(retroMeAfter.engagement, 'propose_mapping_fix')?.count >= 2);
+      assert.equal(getMs(retroMeAfter.engagement, 'submit_feedback')?.completed, true);
+      assert.equal(getMs(retroMeAfter.engagement, 'submit_feedback')?.count, 1);
+      assert.ok(getMs(retroMeAfter.engagement, 'validate_word')?.completedAt);
+      assert.ok(getMs(retroMeAfter.engagement, 'propose_mapping_fix')?.completedAt);
+      assert.ok(getMs(retroMeAfter.engagement, 'submit_feedback')?.completedAt);
+
+      // Guest with only historical word_validation_votes (no auth, no engagement_events) also sees validate_word completed
+      db12.sqlite
+        .prepare(
+          `INSERT INTO word_validation_votes (
+            id, word_key, voter_uid, contributor_name, voter_role, verdict, proposed_box_pct_json, source, created_at
+          ) VALUES (?, ?, ?, 'Guest Legacy', 'user', 'yes', NULL, 'web_viewer', ?)`
+        )
+        .run('wv_guest_retro', '1qisa-a:isaiah:53:6:0', 'guest_retro_only', nowMs - 5000);
+      const guestRetroMe = await (await call12('/api/engagement/me?anonUid=guest_retro_only')).json();
+      assert.equal(getMs(guestRetroMe.engagement, 'validate_word')?.completed, true);
+      assert.equal(getMs(guestRetroMe.engagement, 'validate_word')?.count, 1);
+
+      // 21c. Real repo suggestedFiles sanitization + Gemini prompt repo paths + agy-auto-fix-ready labeling
+      githubCalls.length = 0;
+      geminiCalls.length = 0;
+      nextGeminiDecision = 'HALLUCINATED_WEB';
+      const webHallucinatedRes = await call12('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'web',
+          anonUserId: 'web_triage_1',
+          sessionId: 's_web_triage_1',
+          category: 'UI',
+          text: 'Typo in Profile Next Steps label',
+          context: { stage: 'profile' },
+        },
+      });
+      assert.equal(webHallucinatedRes.status, 201);
+      const webHalJson = await webHallucinatedRes.json();
+      await Promise.allSettled(pending12.splice(0));
+
+      // Gemini prompt for Web explicitly lists real Web repo files
+      const lastGeminiPrompt = geminiCalls[geminiCalls.length - 1]?.body?.contents?.[0]?.parts?.[0]?.text || '';
+      assert.ok(lastGeminiPrompt.includes('SOURCES-Bible-Web'));
+      assert.ok(lastGeminiPrompt.includes('src/components/EngagementProfileDrawer.tsx'));
+      assert.ok(lastGeminiPrompt.includes('src/components/VerseScrollFlowInspector.tsx'));
+
+      // Hallucinated/Mobile paths stripped; only real Web file survives
+      assert.deepEqual(webHalJson.item.suggestedFiles, ['src/components/EngagementProfileDrawer.tsx']);
+
+      // Auto-act NO_BRAINER GitHub issue gets both 'auto-act' and 'agy-auto-fix-ready'
+      const autoActIssue = githubCalls.find(
+        (c) => c.method === 'POST' && c.url.endsWith('/repos/joeyspinny/SOURCES-Bible-Web/issues')
+      );
+      assert.ok(autoActIssue, 'Auto-act feedback must create GitHub issue');
+      assert.ok(autoActIssue.body.labels.includes('auto-act'));
+      assert.ok(autoActIssue.body.labels.includes('agy-auto-fix-ready'));
+
+      // When Gemini returns ONLY hallucinated paths, fallback picks real Web stage paths
+      nextGeminiDecision = 'HALLUCINATED_ALL_FAKE';
+      const webFallbackRes = await call12('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'web',
+          anonUserId: 'web_triage_2',
+          sessionId: 's_web_triage_2',
+          category: 'UI',
+          text: 'Scroll reader box alignment glitch',
+          context: { stage: 'book_read' },
+        },
+      });
+      const webFallbackJson = await webFallbackRes.json();
+      await Promise.allSettled(pending12.splice(0));
+      assert.deepEqual(webFallbackJson.item.suggestedFiles, [
+        'src/components/VerseScrollFlowInspector.tsx',
+        'src/styles/verseScrollFlow.css',
+      ]);
+
+      // Deterministic fallback (no GEMINI_API_KEY) for Mobile uses real Mobile paths
+      const mobDetRes = await worker.fetch(
+        new Request(`${baseUrl}/api/feedback`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            app: 'mobile',
+            anonUserId: 'mob_det_1',
+            sessionId: 's_mob_det_1',
+            category: 'UI',
+            text: 'Typo in provenance sheet',
+            context: { stage: 'provenance' },
+          }),
+        }),
+        { ...env12, GEMINI_API_KEY: '' },
+        ctx12
+      );
+      const mobDetJson = await mobDetRes.json();
+      await Promise.allSettled(pending12.splice(0));
+      assert.deepEqual(mobDetJson.item.suggestedFiles, [
+        'src/components/ReverseProvenanceSheet.tsx',
+        'src/data/textualCriticismInsights.ts',
+      ]);
+
+      // Owner approval of a NEEDS_OWNER_DECISION item (with existing issue #42) adds agy-auto-fix-ready + auto-act labels
+      githubCalls.length = 0;
+      nextGeminiDecision = 'NEEDS_OWNER_DECISION';
+      const needsDecisionRes = await call12('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          app: 'web',
+          anonUserId: 'web_owner_approve_1',
+          sessionId: 's_owner_1',
+          category: 'UX',
+          text: 'Consider updating the codex sidebar spacing',
+          context: { stage: 'codex_reader' },
+        },
+      });
+      const needsDecisionJson = await needsDecisionRes.json();
+      await Promise.allSettled(pending12.splice(0));
+      assert.equal(needsDecisionJson.item.status, 'queued_for_owner');
+      assert.equal(needsDecisionJson.item.githubIssueNumber, 42);
+
+      githubCalls.length = 0;
+      const approveRes = await call12(`/api/feedback/${needsDecisionJson.item.id}/decide`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.ADMIN_SECRET}`,
+        },
+        body: { action: 'approve', note: 'Ship this update' },
+      });
+      assert.equal(approveRes.status, 200);
+      const labelCall = githubCalls.find(
+        (c) => c.method === 'POST' && /\/issues\/42\/labels$/.test(c.url)
+      );
+      assert.ok(labelCall, 'Owner approval of existing issue must add labels via /issues/:num/labels');
+      assert.ok(labelCall.body.labels.includes('owner-approved'));
+      assert.ok(labelCall.body.labels.includes('auto-act'));
+      assert.ok(labelCall.body.labels.includes('agy-auto-fix-ready'));
+
+      // Owner approval when no GitHub issue existed yet creates one with agy-auto-fix-ready
+      db12.sqlite
+        .prepare(`UPDATE feedback SET github_issue_number = NULL WHERE id = ?`)
+        .run(needsDecisionJson.item.id);
+      githubCalls.length = 0;
+      const approveCreateRes = await call12(`/api/feedback/${needsDecisionJson.item.id}/decide`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.ADMIN_SECRET}`,
+        },
+        body: { action: 'approve', note: 'Create issue with agy label' },
+      });
+      assert.equal(approveCreateRes.status, 200);
+      const createdApproveIssue = githubCalls.find(
+        (c) => c.method === 'POST' && c.url.endsWith('/repos/joeyspinny/SOURCES-Bible-Web/issues')
+      );
+      assert.ok(createdApproveIssue);
+      assert.ok(createdApproveIssue.body.labels.includes('owner-approved'));
+      assert.ok(createdApproveIssue.body.labels.includes('auto-act'));
+      assert.ok(createdApproveIssue.body.labels.includes('agy-auto-fix-ready'));
+    } finally {
+      db12.sqlite.close();
     }
 
     console.log('ALL CLOUDFLARE WORKER + D1 + RESEND EMAIL TESTS PASSED (100%)');
